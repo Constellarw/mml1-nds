@@ -60,7 +60,7 @@ DSL_LDFLAGS := \
 	-Wl,--emit-relocs -Wl,--unresolved-symbols=ignore-all \
 	-Wl,--nmagic -Wl,--target1-abs
 
-.PHONY: all nds memreport host-test clean configure nds-stage1 nds-gen nds-stage2
+.PHONY: all nds nds-nitrofs memreport host-test clean configure nds-stage1 nds-gen nds-stage2
 
 all: nds
 
@@ -72,9 +72,12 @@ ifneq ($(wildcard $(BUILD)/rules.mk),)
 include $(BUILD)/rules.mk
 endif
 
+NDS_EXTRA_CFLAGS :=
+$(RT_OBJS): NDS_EXTRA_CFLAGS := -Isrc/nds/include/pc_compat
+
 $(BUILD)/obj/%.o: %.c
 	@mkdir -p $(dir $@)
-	$(CC) $(NDS_CFLAGS) -c $< -o $@
+	$(CC) $(NDS_EXTRA_CFLAGS) $(NDS_CFLAGS) -c $< -o $@
 
 $(BUILD)/obj/%.o: %.S
 	@mkdir -p $(dir $@)
@@ -174,6 +177,26 @@ host-test:
 	./build/host_test/test_gte_equiv
 	gcc -O2 -std=gnu17 -DVERSION_PC -Wall -Wextra -Wno-unused-parameter -Iupstream/mml1/include -Iupstream/mml1/src/pc/cd -Isrc/nds/include tests/test_pak_c_reader.c src/nds/cd_nds.c -o build/host_test/test_pak_c_reader
 	$(PYTHON) tests/test_pak_roundtrip.py build/host_test/test_pak_c_reader
+
+PAK ?=
+OUT ?= dist/mml1_nds_allinone.nds
+
+nds-nitrofs:
+	@if [ -z "$(PAK)" ] || [ ! -f "$(PAK)" ]; then \
+		echo "Uso: make nds-nitrofs PAK=dist/sd_card/mml1/mml1_ds.pak [OUT=dist/mml1_nds_allinone.nds]" >&2; \
+		exit 1; \
+	fi
+	$(MAKE) nds
+	@rm -rf $(BUILD)/nitrofs_full
+	@mkdir -p $(BUILD)/nitrofs_full/ovl "$(dir $(OUT))"
+	cp "$(PAK)" $(BUILD)/nitrofs_full/mml1_ds.pak
+	cp $(SD_OVL)/*.dsl $(BUILD)/nitrofs_full/ovl/
+ifeq ($(and $(HAVE_ARM_GCC),$(HAVE_PYTHON3)),)
+	$(BLOCKSDS_WRAP) bash -c '$(NDSTOOL) -c "$(OUT)" -9 "$(BUILD)/arm9.elf" -7 "$$BLOCKSDS/sys/arm7/main_core/arm7_minimal.elf" -d "$(BUILD)/nitrofs_full"'
+else
+	$(NDSTOOL) -c "$(OUT)" -9 "$(BUILD)/arm9.elf" -7 "$(BLOCKSDS)/sys/arm7/main_core/arm7_minimal.elf" -d "$(BUILD)/nitrofs_full"
+endif
+	@ls -lh "$(OUT)"
 
 clean:
 	rm -rf build dist
