@@ -87,6 +87,7 @@ ARM_HOT_OBJS := $(BUILD)/obj/src/nds/gte_nds.o $(BUILD)/obj/src/nds/gpu_nds.o $(
 $(ARM_HOT_OBJS): NDS_MODE_CFLAGS := -marm
 # game sources: small fixed-size memcpy as word copies (src/nds/include/nds_game_prelude.h)
 $(MAIN_OBJS) $(ALL_OVL_OBJS): NDS_EXTRA_CFLAGS := -include src/nds/include/nds_game_prelude.h
+$(MAIN_OBJS) $(ALL_OVL_OBJS): src/nds/include/nds_game_prelude.h
 
 # libsnd HLE: the upstream sources with DS-sized tables (tools/patch_snd_nds.py)
 $(BUILD)/snd/%.c: upstream/mml1/src/pc/psyq/%.c tools/patch_snd_nds.py

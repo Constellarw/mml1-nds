@@ -27,6 +27,11 @@ static uint32_t next_u32(void) {
     return (uint32_t)(rng_state >> 32);
 }
 
+void nds_gte_rtpt_sf1(void);
+void nds_gte_rtps_sf1(void);
+static void (*direct_fn)(void);
+static int small_tr;
+
 static void check_cmd(uint32_t cmd, int iter) {
     uint32_t init[64];
     uint32_t got[64], want[64];
@@ -44,10 +49,19 @@ static void check_cmd(uint32_t cmd, int iter) {
         init[32 + 30] = (uint32_t)(int32_t)(0x100);
     }
 
+    if (small_tr && (iter % 4) != 3) {
+        for (i = 5; i < 8; i++) {
+            init[32 + i] = (uint32_t)((int32_t)init[32 + i] >> (2 + (iter % 3) * 6));
+        }
+    }
     pc_gte_set_regs(init);
     ref_gte_set_regs(init);
 
-    pc_gte_cmd(cmd);
+    if (direct_fn) {
+        direct_fn();
+    } else {
+        pc_gte_cmd(cmd);
+    }
     ref_gte_cmd(cmd);
 
     pc_gte_get_regs(got);
@@ -101,6 +115,15 @@ int main(void) {
             check_cmd(cmd, iter);
         }
     }
+
+    /* direct sf=1 lm=0 entry points used by the game build, small and large TR */
+    small_tr = 1;
+    for (iter = 0; iter < 200000; iter++) {
+        direct_fn = (iter & 1) ? nds_gte_rtps_sf1 : nds_gte_rtpt_sf1;
+        check_cmd((iter & 1) ? 0x0180001u : 0x0180030u, iter);
+    }
+    direct_fn = 0;
+    small_tr = 0;
 
     /* Verify DTCM Z-hint recording during RTPS */
     pc_gte_reset();

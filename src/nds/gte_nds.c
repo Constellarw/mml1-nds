@@ -439,8 +439,8 @@ static inline void push_sz(uint32_t sz) {
  * the slow, fully checked path has to run. */
 ITCM_CODE static int rtps_fast(unsigned vi, int64_t m[3], int64_t t44[3]) {
     const int32_t tx = (int32_t)CTRL[C_TR], ty = (int32_t)CTRL[C_TR + 1], tz = (int32_t)CTRL[C_TR + 2];
-    if ((uint32_t)(tx + 0x40000000) >= 0x80000000u || (uint32_t)(ty + 0x40000000) >= 0x80000000u ||
-        (uint32_t)(tz + 0x40000000) >= 0x80000000u) {
+    if ((uint32_t)tx + 0x40000000u >= 0x80000000u || (uint32_t)ty + 0x40000000u >= 0x80000000u ||
+        (uint32_t)tz + 0x40000000u >= 0x80000000u) {
         return 0;
     }
     const int32_t vx = lo16(DATA[2 * vi]), vy = hi16(DATA[2 * vi]), vz = (int16_t)DATA[2 * vi + 1];
@@ -518,6 +518,98 @@ ITCM_CODE static void rtps_vertex(unsigned vi, int last) {
     }
     DATA[R_MAC0] = (uint32_t)mac0;
     DATA[R_IR0] = (uint32_t)(int32_t)ir0;
+}
+
+/* RTPS/RTPT with sf=1, lm=0 and |TR| < 2^30 (every RTPS/RTPT the game issues): the whole per-vertex rule set of
+ * rtps_vertex in 32-bit arithmetic plus one smlal per product. Same registers and flags (host test: tools/test_gte_fast.c). */
+static inline __attribute__((always_inline)) void rtp_sf1(unsigned vi, int last, uint32_t *fl) {
+    const uint32_t r0 = CTRL[0], r1 = CTRL[1], r2 = CTRL[2], r3 = CTRL[3], r4 = CTRL[4];
+    const int32_t vx = lo16(DATA[2 * vi]), vy = hi16(DATA[2 * vi]), vz = (int16_t)DATA[2 * vi + 1];
+    int64_t a;
+    int32_t m0, m1, m2, ir;
+    uint32_t f = *fl;
+    a = ((int64_t)(int32_t)CTRL[C_TR] << 12) + (int64_t)lo16(r0) * vx + (int64_t)hi16(r0) * vy + (int64_t)lo16(r1) * vz;
+    m0 = (int32_t)(a >> 12);
+    a = ((int64_t)(int32_t)CTRL[C_TR + 1] << 12) + (int64_t)hi16(r1) * vx + (int64_t)lo16(r2) * vy + (int64_t)hi16(r2) * vz;
+    m1 = (int32_t)(a >> 12);
+    a = ((int64_t)(int32_t)CTRL[C_TR + 2] << 12) + (int64_t)lo16(r3) * vx + (int64_t)hi16(r3) * vy + (int64_t)lo16(r4) * vz;
+    m2 = (int32_t)(a >> 12);
+    DATA[R_MAC1] = (uint32_t)m0;
+    DATA[R_MAC1 + 1] = (uint32_t)m1;
+    DATA[R_MAC1 + 2] = (uint32_t)m2;
+    ir = m0;
+    if (ir < -0x8000) { ir = -0x8000; f |= 1u << 24; } else if (ir > 0x7FFF) { ir = 0x7FFF; f |= 1u << 24; }
+    DATA[R_IR1] = (uint32_t)ir;
+    const int32_t ir1 = ir;
+    ir = m1;
+    if (ir < -0x8000) { ir = -0x8000; f |= 1u << 23; } else if (ir > 0x7FFF) { ir = 0x7FFF; f |= 1u << 23; }
+    DATA[R_IR2] = (uint32_t)ir;
+    const int32_t ir2 = ir;
+    ir = m2;
+    if (ir < -0x8000) { ir = -0x8000; f |= 1u << 22; } else if (ir > 0x7FFF) { ir = 0x7FFF; f |= 1u << 22; }
+    DATA[R_IR1 + 2] = (uint32_t)ir;
+    uint32_t sz3;
+    if (m2 < 0) { sz3 = 0; f |= FLAG_SZ3_OTZ; } else if (m2 > 0xFFFF) { sz3 = 0xFFFF; f |= FLAG_SZ3_OTZ; } else { sz3 = (uint32_t)m2; }
+    DATA[R_SZ0] = DATA[R_SZ1];
+    DATA[R_SZ1] = DATA[R_SZ2];
+    DATA[R_SZ2] = DATA[R_SZ3];
+    DATA[R_SZ3] = sz3;
+    int ovf;
+    int32_t n = (int32_t)pc_gte_divide(CTRL[C_H] & 0xFFFFu, sz3, &ovf);
+    if (ovf) f |= FLAG_DIV;
+    int64_t mac0 = (int64_t)n * ir1 + (int32_t)CTRL[C_OFX];
+    if (mac0 > INT32_MAX) f |= FLAG_MAC0_POS; else if (mac0 < INT32_MIN) f |= FLAG_MAC0_NEG;
+    int32_t sx = (int32_t)(mac0 >> 16);
+    if (sx < -0x400) { sx = -0x400; f |= FLAG_SX2; } else if (sx > 0x3FF) { sx = 0x3FF; f |= FLAG_SX2; }
+    mac0 = (int64_t)n * ir2 + (int32_t)CTRL[C_OFY];
+    if (mac0 > INT32_MAX) f |= FLAG_MAC0_POS; else if (mac0 < INT32_MIN) f |= FLAG_MAC0_NEG;
+    int32_t sy = (int32_t)(mac0 >> 16);
+    if (sy < -0x400) { sy = -0x400; f |= FLAG_SY2; } else if (sy > 0x3FF) { sy = 0x3FF; f |= FLAG_SY2; }
+    DATA[R_SXY0] = DATA[R_SXY1];
+    DATA[R_SXY1] = DATA[R_SXY2];
+    DATA[R_SXY2] = ((uint32_t)sy << 16) | ((uint32_t)sx & 0xFFFFu);
+    if (z_hints_on) record_z_hint((int16_t)sx, (int16_t)sy, (uint16_t)sz3);
+    if (last) {
+        mac0 = (int64_t)n * (int16_t)CTRL[C_DQA] + (int32_t)CTRL[C_DQB];
+        if (mac0 > INT32_MAX) f |= FLAG_MAC0_POS; else if (mac0 < INT32_MIN) f |= FLAG_MAC0_NEG;
+        int32_t ir0 = (int32_t)(mac0 >> 12);
+        if (ir0 < 0) { ir0 = 0; f |= FLAG_IR0; } else if (ir0 > 0x1000) { ir0 = 0x1000; f |= FLAG_IR0; }
+        DATA[R_MAC0] = (uint32_t)mac0;
+        DATA[R_IR0] = (uint32_t)ir0;
+    }
+    *fl = f;
+}
+
+static inline int tr_small(void) {
+    return (CTRL[C_TR] + 0x40000000u) < 0x80000000u &&
+           (CTRL[C_TR + 1] + 0x40000000u) < 0x80000000u &&
+           (CTRL[C_TR + 2] + 0x40000000u) < 0x80000000u;
+}
+
+/* direct entry points for the game build (src/nds/include/nds_game_prelude.h): RTPT / RTPS sf=1 lm=0 */
+ITCM_CODE void nds_gte_rtpt_sf1(void) {
+    if (!tr_small()) { pc_gte_cmd(0x0180030u); return; }
+    nds_gte_ops[0x30]++;
+    sf_shift = 12;
+    lm_bit = 0;
+    uint32_t f = 0;
+    rtpt_count++;
+    rtp_sf1(0, 0, &f);
+    rtp_sf1(1, 0, &f);
+    rtp_sf1(2, 1, &f);
+    flag = f;
+    CTRL[C_FLAG] = flag_canonical(f);
+}
+
+ITCM_CODE void nds_gte_rtps_sf1(void) {
+    if (!tr_small()) { pc_gte_cmd(0x0180001u); return; }
+    nds_gte_ops[0x01]++;
+    sf_shift = 12;
+    lm_bit = 0;
+    uint32_t f = 0;
+    rtp_sf1(0, 1, &f);
+    flag = f;
+    CTRL[C_FLAG] = flag_canonical(f);
 }
 
 ITCM_CODE static void cmd_nclip(void) {
@@ -657,6 +749,25 @@ ITCM_CODE void pc_gte_cmd(uint32_t word) {
     case 0x3E: cmd_gp(1); break;
     case 0x3F: lit_vertex(0, 1); lit_vertex(1, 1); lit_vertex(2, 1); break;
     }
+    CTRL[C_FLAG] = flag_canonical(flag);
+}
+
+/* direct entry points for NCLIP / AVSZ3 / AVSZ4 (no decode, no switch); same results as pc_gte_cmd */
+ITCM_CODE void nds_gte_nclip_d(unsigned int word) {
+    nds_gte_ops[0x06]++;
+    flag = 0;
+    sf_shift = (word & (1u << 19)) ? 12 : 0;
+    lm_bit = (word >> 10) & 1u;
+    cmd_nclip();
+    CTRL[C_FLAG] = flag_canonical(flag);
+}
+
+ITCM_CODE void nds_gte_avsz_d(unsigned int word) {
+    nds_gte_ops[word & 0x3Fu]++;
+    flag = 0;
+    sf_shift = (word & (1u << 19)) ? 12 : 0;
+    lm_bit = (word >> 10) & 1u;
+    cmd_avsz((word & 0x3Fu) == 0x2Eu);
     CTRL[C_FLAG] = flag_canonical(flag);
 }
 

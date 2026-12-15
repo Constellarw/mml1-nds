@@ -7,6 +7,18 @@
 #include <stdint.h>
 #include <string.h>
 
+#ifdef NDS_GX_DRYRUN
+/* measurement build: everything but the GX command writes */
+#undef glBegin
+#undef glEnd
+#define glBegin(m) ((void)(m))
+#define glEnd() ((void)0)
+#define glVertex3v16(x, y, z) ((void)(x), (void)(y), (void)(z))
+#define glColor3b(r, g, b) ((void)(r), (void)(g), (void)(b))
+#define glTexCoord2t16(u, v) ((void)(u), (void)(v))
+#define glPolyFmt(f) ((void)(f))
+#endif
+
 /* Hardware GX renderer + PS1 GP0/GP1 decoder for Nintendo DS (4 MB RAM):
  *   - Main display: MODE_0_3D (256x192 scaled from PS1 320x240 / 256x240)
  *   - Sub display:  MODE_0_2D on VRAM_H (leaves VRAM_A..D 100% free for 3D textures)

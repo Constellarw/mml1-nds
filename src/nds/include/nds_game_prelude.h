@@ -111,6 +111,24 @@ static inline __attribute__((always_inline)) void nds_gte_swc2_i(unsigned int n,
 #define pc_gte_lwc2 nds_gte_lwc2_i
 #define pc_gte_swc2 nds_gte_swc2_i
 
+/* GTE commands: a constant command word goes straight to its handler (no decode/switch) */
+void pc_gte_cmd(unsigned int word);
+void nds_gte_rtpt_sf1(void);
+void nds_gte_rtps_sf1(void);
+void nds_gte_nclip_d(unsigned int word);
+void nds_gte_avsz_d(unsigned int word);
+static inline __attribute__((always_inline)) void nds_gte_cmd_i(unsigned int w) {
+    if (__builtin_constant_p(w)) {
+        const unsigned int op = w & 0x3Fu, sf = (w >> 19) & 1u, lm = (w >> 10) & 1u;
+        if (op == 0x30u && sf && !lm) { nds_gte_rtpt_sf1(); return; }
+        if (op == 0x01u && sf && !lm) { nds_gte_rtps_sf1(); return; }
+        if (op == 0x06u) { nds_gte_nclip_d(w); return; }
+        if (op == 0x2Du || op == 0x2Eu) { nds_gte_avsz_d(w); return; }
+    }
+    pc_gte_cmd(w);
+}
+#define pc_gte_cmd nds_gte_cmd_i
+
 /* PS1 address -> host pointer (ps1_to_host) inline for RAM and scratchpad; the empty asm launders the pointer so
  * the compiler cannot reason about which object it points into (the named PS1 globals overlap the RAM image, which
  * is why the translation was kept out of line). Anything else still goes through ps1_to_host itself. */
