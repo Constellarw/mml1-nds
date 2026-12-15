@@ -30,7 +30,8 @@ NDS_INCLUDES := \
 	-Iupstream/mml1/src/pc/gte \
 	-Iupstream/mml1/src/pc/cd \
 	-Iupstream/mml1/src/pc/data \
-	-Iupstream/mml1/src/pc/card
+	-Iupstream/mml1/src/pc/card \
+	-Iupstream/mml1/src/pc/spu
 
 EXTRA_CFLAGS ?=
 
@@ -82,6 +83,11 @@ NDS_MODE_CFLAGS :=
 ARM_HOT_OBJS := $(BUILD)/obj/src/nds/gte_nds.o $(BUILD)/obj/src/nds/gpu_nds.o $(BUILD)/obj/src/nds/gpu_tex_nds.o \
 	$(BUILD)/obj/upstream/mml1/src/pc/psyq/libgte.o $(BUILD)/obj/upstream/mml1/src/pc/gpu/gpu_classic.o
 $(ARM_HOT_OBJS): NDS_MODE_CFLAGS := -marm
+
+# libsnd HLE: the upstream sources with DS-sized tables (tools/patch_snd_nds.py)
+$(BUILD)/snd/%.c: upstream/mml1/src/pc/psyq/%.c tools/patch_snd_nds.py
+	@mkdir -p $(dir $@)
+	$(PYTHON) tools/patch_snd_nds.py $< $@
 
 $(BUILD)/obj/%.o: %.c
 	@mkdir -p $(dir $@)

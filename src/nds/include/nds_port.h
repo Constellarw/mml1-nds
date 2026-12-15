@@ -34,6 +34,8 @@ void nds_gpu_init(void);
 void nds_gpu_begin_frame(void);
 void nds_gpu_end_frame(void);
 void nds_gpu_present(void);
+void nds_audio_init(void);
+void nds_audio_stats(u32 *pages_kib, u32 *failed, u32 *active);
 int nds_gpu_frame_dirty(void);
 void nds_gpu_get_stats(NdsGpuStats *out);
 void nds_gpu_draw_test_scene(u32 frame_idx);
@@ -70,8 +72,6 @@ void nds_card_init(void);
 void nds_card_flush(void);
 
 /* Audio phase-1 stubs & telemetry */
-u32 nds_audio_call_count(void);
-u32 nds_audio_vab_open_count(void);
 
 /* Memory & self-test diagnostics */
 void nds_get_ram_stats(u32 *arena_start, u32 *arena_end, u32 *heap_start, u32 *heap_end, u32 *heap_used, u32 *heap_free);

@@ -203,6 +203,21 @@ static void submit_rect(const u32 *words, u32 cmd) {
     if (w <= 0 || h <= 0) {
         return;
     }
+    {
+        /* scissor against the PS1 drawing area: rectangles are axis-aligned, so clip them exactly */
+        s32 ax0 = (s32)x + s_ofs_x, ay0 = (s32)y + s_ofs_y;
+        s32 ax1 = ax0 + w, ay1 = ay0 + h;
+        s32 d;
+        if (ax0 < s_clip_x0) { d = s_clip_x0 - ax0; ax0 += d; x = (s16)(x + d); u0 = (u8)(u0 + d); }
+        if (ay0 < s_clip_y0) { d = s_clip_y0 - ay0; ay0 += d; y = (s16)(y + d); v0 = (u8)(v0 + d); }
+        if (ax1 > s_clip_x1 + 1) ax1 = s_clip_x1 + 1;
+        if (ay1 > s_clip_y1 + 1) ay1 = s_clip_y1 + 1;
+        if (ax1 <= ax0 || ay1 <= ay0) {
+            return;
+        }
+        w = (s16)(ax1 - ax0);
+        h = (s16)(ay1 - ay0);
+    }
     if (s_nds_stats.poly_submitted >= NDS_MAX_POLYS || s_nds_stats.vtx_submitted + 4u >= NDS_MAX_VERTS) {
         s_nds_stats.poly_dropped_limit++;
         return;
@@ -583,11 +598,15 @@ u32 gpu_soft_gp0(const u32 *words, u32 count) {
             } else if (op == 0xE3u) {
                 s_clip_x0 = (s16)(w0 & 0x3FFu);
                 s_clip_y0 = (s16)((w0 >> 10) & 0x3FFu);
-                s_fb_x = s_clip_x0;
-                s_fb_y = s_clip_y0;
             } else if (op == 0xE4u) {
                 s_clip_x1 = (s16)(w0 & 0x3FFu);
                 s_clip_y1 = (s16)((w0 >> 10) & 0x3FFu);
+                /* a drawing area of (nearly) screen size is a new frame buffer origin; a smaller one is a scissor
+                 * window inside the current frame (scrolling text boxes, menus) and only clips */
+                if (s_clip_x1 - s_clip_x0 + 1 >= 240 && s_clip_y1 - s_clip_y0 + 1 >= 160) {
+                    s_fb_x = s_clip_x0;
+                    s_fb_y = s_clip_y0;
+                }
                 ntex_note_draw_area((u16)s_clip_x0, (u16)s_clip_y0, (u16)s_clip_x1, (u16)s_clip_y1);
             } else if (op == 0xE5u) {
                 s_ofs_x = sext11(w0);

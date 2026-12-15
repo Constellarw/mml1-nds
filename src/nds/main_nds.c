@@ -102,6 +102,8 @@ static void on_game_vblank(u32 vblank) {
         NdsTexStats ts;
         GpuSoftStats ss;
         u32 hp_f = 0;
+        u32 snd_k = 0, snd_f = 0, snd_v = 0;
+        nds_audio_stats(&snd_k, &snd_f, &snd_v);
         const Mml1OvlDesc *stg = nds_ovl_active(MML1_OVL_STAGE);
         const Mml1OvlDesc *shl = nds_ovl_active(MML1_OVL_SHL);
         const Mml1OvlDesc *sup = nds_ovl_active(MML1_OVL_SUPPORT);
@@ -110,7 +112,7 @@ static void on_game_vblank(u32 vblank) {
         ntex_get_stats(&ts);
         gpu_soft_stats(&ss);
         nds_get_ram_stats(NULL, NULL, NULL, NULL, NULL, &hp_f);
-        printf("\x1b[4;0HFPS:%2u.%u LOGIC:%2u.%u/s SPD:%3u%%\nVB:%-6u FR:%-5u RV:%-6u\nPoly:%-4u Tex:%-4u\nGP0:%-7u Heap:%uK \nOVL:%-6s/%-6s/%-7s\nRM:%08X D:%u\nT:%u/%u S:%u O:%u/%u W:%u\n",
+        printf("\x1b[4;0HFPS:%2u.%u LOGIC:%2u.%u/s SPD:%3u%%\nVB:%-6u FR:%-5u RV:%-6u\nPoly:%-4u Tex:%-4u\nGP0:%-7u Heap:%uK \nOVL:%-6s/%-6s/%-7s\nRM:%08X D:%u\nT:%u/%u S:%u O:%u/%u W:%u\nSND:%uK XA:%uK V:%-2u\n",
                (unsigned)(s_fps10 / 10u), (unsigned)(s_fps10 % 10u),
                (unsigned)(s_lps10 / 10u), (unsigned)(s_lps10 % 10u), (unsigned)s_spd,
                (unsigned)s_vb_count,
@@ -124,7 +126,8 @@ static void on_game_vblank(u32 vblank) {
                shl ? shl->id : "--",
                sup ? sup->id : "--", (unsigned)ts.region_mask, (unsigned)gs.last_frame_dropped,
                (unsigned)ts.tiles_alloc, (unsigned)ts.tiles_failed, (unsigned)ts.frame_slots_used,
-               (unsigned)ts.frame_tex_overflow, (unsigned)ts.frame_pal_overflow, (unsigned)ts.swap_waits);
+               (unsigned)ts.frame_tex_overflow, (unsigned)ts.frame_pal_overflow, (unsigned)ts.swap_waits,
+               (unsigned)snd_k, (unsigned)snd_f, (unsigned)snd_v);
         fflush(stdout);
     }
 }
@@ -282,6 +285,7 @@ static int try_boot_game(char *err, size_t err_size) {
     }
     nocashMessage("MML1: ROCK_NEO.EXE loaded");
     cpuStartTiming(2);
+    nds_audio_init();
     s_last_ticks = cpuGetTiming();
     s_tick_acc = 0;
     s_virt_vb = 0;
