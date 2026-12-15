@@ -85,5 +85,6 @@ void nds_keep_dsl_exports(void);
 /* GTE Z-depth cache helpers (src/nds/gte_nds.c) */
 uint16_t nds_gte_lookup_z(int16_t sx, int16_t sy, int *found);
 void nds_gte_reset_hints(void);
+void nds_gte_hints_off(void);
 
 #endif /* NDS_PORT_H */

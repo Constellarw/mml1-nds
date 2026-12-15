@@ -399,7 +399,6 @@ void nds_gpu_init(void) {
 }
 
 void nds_gpu_begin_frame(void) {
-    nds_gte_reset_hints();
     s_nds_stats.last_frame_polys = s_nds_stats.poly_submitted;
     s_nds_stats.last_frame_dropped = s_nds_stats.poly_dropped_limit;
     s_nds_stats.poly_submitted = 0;

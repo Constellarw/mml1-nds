@@ -60,6 +60,8 @@ typedef struct {
 
 DTCM_BSS static NdsZHint z_hints[Z_HINT_SLOTS];
 DTCM_BSS static uint16_t z_hint_gen;
+/* recording costs a hash per vertex and only the self-tests read it: on from nds_gte_reset_hints until nds_gte_hints_off */
+DTCM_BSS static int z_hints_on;
 
 static inline unsigned z_hash(int16_t sx, int16_t sy) {
     uint32_t k = ((uint32_t)(uint16_t)sx * 2654435761u) ^ ((uint32_t)(uint16_t)sy * 2246822519u);
@@ -88,7 +90,12 @@ uint16_t nds_gte_lookup_z(int16_t sx, int16_t sy, int *found) {
     return 0;
 }
 
+void nds_gte_hints_off(void) {
+    z_hints_on = 0;
+}
+
 void nds_gte_reset_hints(void) {
+    z_hints_on = 1;
     if (++z_hint_gen == 0u) {
         memset(z_hints, 0, sizeof(z_hints));
         z_hint_gen = 1u;
@@ -490,7 +497,9 @@ ITCM_CODE static void rtps_vertex(unsigned vi, int last) {
     DATA[R_SXY0] = DATA[R_SXY1];
     DATA[R_SXY1] = DATA[R_SXY2];
     DATA[R_SXY2] = ((uint32_t)sy << 16) | ((uint32_t)sx & 0xFFFFu);
-    record_z_hint((int16_t)sx, (int16_t)sy, (uint16_t)sz3);
+    if (z_hints_on) {
+        record_z_hint((int16_t)sx, (int16_t)sy, (uint16_t)sz3);
+    }
 
     if (!last) {
         return;

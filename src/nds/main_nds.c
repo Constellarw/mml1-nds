@@ -211,6 +211,7 @@ int nds_run_gte_selftest(char *report, size_t report_size) {
     sx = (int16_t)(uint16_t)(sxy2 & 0xFFFFu);
     sy = (int16_t)(uint16_t)(sxy2 >> 16);
     z = nds_gte_lookup_z(sx, sy, &found);
+    nds_gte_hints_off();
 
     if (sx != 170 || sy != 100 || !found || z != 200u) {
         snprintf(report, report_size, "FAIL GTE (%d,%d) f=%d z=%u", (int)sx, (int)sy, found, (unsigned)z);
