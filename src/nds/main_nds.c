@@ -8,6 +8,7 @@
 #include "kernel.h"
 #include "nds_ovl.h"
 #include "nds_port.h"
+#include "gpu_tex_nds.h"
 #include "pad.h"
 #include "ps1ptr.h"
 #include "r4.h"
@@ -28,6 +29,20 @@ extern u8 pc_main_bss_end[];
 extern const Ps1FnTable pc_r4_main;
 extern void Game_run_frame_loop(void);
 
+/* Real time in vblanks from a free-running bus-clock timer pair (timers 2+3): 33,513,982 Hz / 59.8261 Hz = 560,190
+ * ticks a frame. Accumulated in 64 bits so the 32-bit counter's 128 s wrap does not matter. */
+#define NDS_TICKS_PER_VBLANK 560190u
+static u32 s_virt_vb;
+static u32 s_last_ticks;
+static uint64_t s_tick_acc;
+
+static u32 real_vblanks(void) {
+    u32 t = cpuGetTiming();
+    s_tick_acc += (u32)(t - s_last_ticks);
+    s_last_ticks = t;
+    return (u32)(s_tick_acc / NDS_TICKS_PER_VBLANK);
+}
+
 static void on_game_vblank(u32 vblank) {
     static u32 s_vb_count = 0;
     static int s_prev_sel_b = 0;
@@ -40,16 +55,24 @@ static void on_game_vblank(u32 vblank) {
     }
     s_prev_sel_b = sel_b;
 
-    if (nds_gpu_frame_dirty()) {
-        nds_gpu_end_frame();
-        swiWaitForVBlank();
-        nds_gpu_begin_frame();
-    } else {
-        swiWaitForVBlank();
+    /* Pace the virtual PS1 clock against real vblanks: wait only while the game is ahead of the hardware, so a slow
+     * frame is caught up instead of adding a full real vblank per virtual one. Presenting happens on the game's own
+     * display flip (GP1 05h, see gpu_nds.c), never here, so a vblank in the middle of a frame cannot show half of it. */
+    s_virt_vb++;
+    {
+        u32 real = real_vblanks();
+        if ((s32)(s_virt_vb - real) > 0) {
+            while ((s32)(s_virt_vb - real_vblanks()) > 0) {
+                swiWaitForVBlank();
+            }
+        } else if ((s32)(real - s_virt_vb) > 8) {
+            s_virt_vb = real; /* too far behind: drop the debt rather than run fast later */
+        }
     }
 
     if ((s_vb_count++ % 30u) == 0u && nds_console_is_active()) {
         NdsGpuStats gs;
+        NdsTexStats ts;
         GpuSoftStats ss;
         u32 hp_f = 0;
         const Mml1OvlDesc *stg = nds_ovl_active(MML1_OVL_STAGE);
@@ -57,18 +80,21 @@ static void on_game_vblank(u32 vblank) {
         const Mml1OvlDesc *sup = nds_ovl_active(MML1_OVL_SUPPORT);
 
         nds_gpu_get_stats(&gs);
+        ntex_get_stats(&ts);
         gpu_soft_stats(&ss);
         nds_get_ram_stats(NULL, NULL, NULL, NULL, NULL, &hp_f);
-        printf("\x1b[4;0HVB:%-6u FR:%-5u\nPoly:%-4u Tex:%-4u\nGP0:%-7u Heap:%uK \nOVL:%-6s/%-6s/%-7s\nSELECT+B=LCD Touch=L2/R2\n",
+        printf("\x1b[4;0HVB:%-6u FR:%-5u\nPoly:%-4u Tex:%-4u\nGP0:%-7u Heap:%uK \nOVL:%-6s/%-6s/%-7s\nRM:%08X D:%u\nT:%u/%u S:%u O:%u/%u W:%u\n",
                (unsigned)s_vb_count,
                (unsigned)gs.frame_count,
-               (unsigned)gs.poly_submitted,
-               (unsigned)gs.tex_uploads,
+               (unsigned)gs.last_frame_polys,
+               (unsigned)ts.tex_uploads,
                (unsigned)ss.commands,
                (unsigned)(hp_f / 1024u),
                stg ? stg->id : "--",
                shl ? shl->id : "--",
-               sup ? sup->id : "--");
+               sup ? sup->id : "--", (unsigned)ts.region_mask, (unsigned)gs.last_frame_dropped,
+               (unsigned)ts.tiles_alloc, (unsigned)ts.tiles_failed, (unsigned)ts.frame_slots_used,
+               (unsigned)ts.frame_tex_overflow, (unsigned)ts.frame_pal_overflow, (unsigned)ts.swap_waits);
         fflush(stdout);
     }
 }
@@ -225,6 +251,10 @@ static int try_boot_game(char *err, size_t err_size) {
         return -1;
     }
     nocashMessage("MML1: ROCK_NEO.EXE loaded");
+    cpuStartTiming(2);
+    s_last_ticks = cpuGetTiming();
+    s_tick_acc = 0;
+    s_virt_vb = 0;
     pc_clock_set_vblank_observer(on_game_vblank);
     pc_hooks_set_pads_update(nds_pad_poll);
 
@@ -323,7 +353,7 @@ static void run_diagnostic_menu(int storage_flags, const char *boot_msg) {
             printf("OVLs: %u | Heap free: %u KiB\n",
                     (unsigned)g_mml1_ovl_manifest_count, (unsigned)(hp_f / 1024u));
             printf("GX: poly=%u vtx=%u gp0=%u\n\n",
-                    (unsigned)gs.poly_submitted, (unsigned)gs.vtx_submitted, (unsigned)ss.commands);
+                    (unsigned)gs.last_frame_polys, (unsigned)gs.vtx_submitted, (unsigned)ss.commands);
 
             for (i = 0; i < 5; i++) {
                 printf("%c %s\n", (i == cursor) ? '>' : ' ', items[i]);

@@ -1,6 +1,7 @@
 #include "gpu_soft.h"
 #include "gpu_classic.h"
 #include "nds_port.h"
+#include "gpu_tex_nds.h"
 
 #include "nds_sdk.h"
 #include <stdint.h>
@@ -13,35 +14,8 @@
  *   - CLUT cache:    VRAM_E (64 KiB = 128 x 512 B palettes) + VRAM_G (16 KiB raw CLUT staging)
  */
 
-#define NDS_TPAGE_SLOTS   16u
-#define NDS_TPAGE_WORDS   (32768u / 2u) /* 64 halfwords/row * 256 rows = 16384 halfwords */
-#define NDS_CLUT_SLOTS    128u          /* 128 * 512 B = 64 KiB in VRAM_E */
-#define NDS_CLUT_STAGES   32u           /* 32 * 512 B = 16 KiB in VRAM_G */
 #define NDS_MAX_POLYS     1950u
 #define NDS_MAX_VERTS     5800u
-
-typedef struct {
-    u8 valid;
-    u8 cx;        /* 0..15 (VRAM x / 64) */
-    u8 cy;        /* 0..1  (VRAM y / 256) */
-    u8 dirty15;   /* bit 15 alpha forced for 15bpp direct textures */
-    u32 age;
-} TPageSlot;
-
-typedef struct {
-    u8 valid;
-    u16 clut_word; /* (y << 6) | (x >> 4) */
-    u8 is_8bpp;
-    u32 age;
-} ClutSlot;
-
-typedef struct {
-    u8 valid;
-    u16 x;
-    u16 y;
-    u16 w;
-    u32 age;
-} ClutStageSlot;
 
 static int s_console_inited;
 static int s_console_active;
@@ -56,10 +30,6 @@ static GpuSoftEnv s_env;
 static GpuSoftTap s_tap;
 static void *s_tap_user;
 
-static TPageSlot s_tpages[NDS_TPAGE_SLOTS];
-static ClutSlot s_cluts[NDS_CLUT_SLOTS];
-static ClutStageSlot s_clut_stage[NDS_CLUT_STAGES];
-static u32 s_cache_age;
 
 /* Active GP0 state */
 static u16 s_tpage_word;
@@ -69,16 +39,11 @@ static u16 s_fb_w = 320, s_fb_h = 240;
 static s16 s_fb_x, s_fb_y;
 static u8 s_clear_r, s_clear_g, s_clear_b;
 
-/* GP0(A0h) LoadImage streaming state */
-static int s_load_active;
-static u16 s_load_x, s_load_y, s_load_w, s_load_h;
-static u16 s_load_cur_x, s_load_cur_y;
-static u32 s_load_px_idx, s_load_px_total;
-static s8 s_load_stage_idx = -1;
 
-/* GP0(C0h) dummy readback */
+/* GP0(C0h) StoreImage readback (from the VRAM shadow) */
 static int s_read_active;
 static u32 s_read_words_left;
+static u16 s_read_x, s_read_y, s_read_w, s_read_cx, s_read_cy;
 static u32 s_gpuread_latch;
 
 static inline s32 clamp_s32(s32 v, s32 lo, s32 hi) {
@@ -101,362 +66,6 @@ static inline u8 mod_color(u8 c, int is_textured, int raw_tex) {
         return 255u;
     }
     return c >= 128u ? 255u : (u8)(c << 1);
-}
-
-static inline void tpage_bank_lcd(u32 slot) {
-    switch (slot >> 2) {
-        case 0: vramSetBankA(VRAM_A_LCD); break;
-        case 1: vramSetBankB(VRAM_B_LCD); break;
-        case 2: vramSetBankC(VRAM_C_LCD); break;
-        default: vramSetBankD(VRAM_D_LCD); break;
-    }
-}
-
-static inline void tpage_bank_tex(u32 slot) {
-    switch (slot >> 2) {
-        case 0: vramSetBankA(VRAM_A_TEXTURE); break;
-        case 1: vramSetBankB(VRAM_B_TEXTURE); break;
-        case 2: vramSetBankC(VRAM_C_TEXTURE); break;
-        default: vramSetBankD(VRAM_D_TEXTURE); break;
-    }
-}
-
-static u16 *tpage_lcd_ptr(u32 slot) {
-    return (u16 *)(0x06800000u + slot * 0x8000u);
-}
-
-static u16 *clut_lcd_ptr(u32 slot) {
-    return (u16 *)(0x06880000u + slot * 512u);
-}
-
-static u16 *stage_lcd_ptr(u32 slot) {
-    return (u16 *)(0x06894000u + slot * 512u);
-}
-
-static void clear_vram_caches(void) {
-    u32 i;
-
-    memset(s_tpages, 0, sizeof(s_tpages));
-    memset(s_cluts, 0, sizeof(s_cluts));
-    memset(s_clut_stage, 0, sizeof(s_clut_stage));
-    s_cache_age = 0;
-
-    vramSetBankA(VRAM_A_LCD);
-    vramSetBankB(VRAM_B_LCD);
-    vramSetBankC(VRAM_C_LCD);
-    vramSetBankD(VRAM_D_LCD);
-    vramSetBankE(VRAM_E_LCD);
-    vramSetBankG(VRAM_G_LCD);
-
-    for (i = 0; i < 4u * 128u * 1024u / 2u; i++) {
-        ((vu16 *)0x06800000u)[i] = 0;
-    }
-    for (i = 0; i < (64u * 1024u) / 2u; i++) {
-        ((vu16 *)0x06880000u)[i] = 0;
-    }
-    for (i = 0; i < (16u * 1024u) / 2u; i++) {
-        ((vu16 *)0x06894000u)[i] = 0;
-    }
-
-    vramSetBankA(VRAM_A_TEXTURE);
-    vramSetBankB(VRAM_B_TEXTURE);
-    vramSetBankC(VRAM_C_TEXTURE);
-    vramSetBankD(VRAM_D_TEXTURE);
-    vramSetBankE(VRAM_E_TEX_PALETTE);
-    s_nds_stats.vram_tex_bytes_used = 0;
-    s_nds_stats.vram_pal_bytes_used = 0;
-}
-
-static int find_tpage_slot(u8 cx, u8 cy) {
-    u32 i;
-    for (i = 0; i < NDS_TPAGE_SLOTS; i++) {
-        if (s_tpages[i].valid && s_tpages[i].cx == cx && s_tpages[i].cy == cy) {
-            return (int)i;
-        }
-    }
-    return -1;
-}
-
-static u32 alloc_tpage_slot(u8 cx, u8 cy) {
-    int existing = find_tpage_slot(cx, cy);
-    u32 i, oldest = 0, oldest_age = 0xFFFFFFFFu;
-    u16 *dst;
-
-    if (existing >= 0) {
-        s_tpages[existing].age = ++s_cache_age;
-        s_nds_stats.tex_cache_hits++;
-        return (u32)existing;
-    }
-    for (i = 0; i < NDS_TPAGE_SLOTS; i++) {
-        if (!s_tpages[i].valid) {
-            oldest = i;
-            oldest_age = 0;
-            break;
-        }
-        if (s_tpages[i].age < oldest_age) {
-            oldest_age = s_tpages[i].age;
-            oldest = i;
-        }
-    }
-    if (s_tpages[oldest].valid) {
-        s_nds_stats.tex_cache_evicts++;
-    } else {
-        s_nds_stats.vram_tex_bytes_used += 32768u;
-    }
-    s_nds_stats.tex_cache_misses++;
-    s_tpages[oldest].valid = 1;
-    s_tpages[oldest].cx = cx;
-    s_tpages[oldest].cy = cy;
-    s_tpages[oldest].dirty15 = 0;
-    s_tpages[oldest].age = ++s_cache_age;
-
-    tpage_bank_lcd(oldest);
-    dst = tpage_lcd_ptr(oldest);
-    for (i = 0; i < NDS_TPAGE_WORDS; i++) {
-        dst[i] = 0;
-    }
-    tpage_bank_tex(oldest);
-    return oldest;
-}
-
-static void invalidate_cluts_overlapping(u16 rx, u16 ry, u16 rw, u16 rh) {
-    u32 i;
-    for (i = 0; i < NDS_CLUT_SLOTS; i++) {
-        if (s_cluts[i].valid) {
-            u16 cx = (u16)((s_cluts[i].clut_word & 0x3Fu) << 4);
-            u16 cy = (u16)((s_cluts[i].clut_word >> 6) & 0x1FFu);
-            u16 cw = s_cluts[i].is_8bpp ? 256u : 16u;
-            if (cy >= ry && cy < (u16)(ry + rh) && cx < (u16)(rx + rw) && (u16)(cx + cw) > rx) {
-                s_cluts[i].valid = 0;
-            }
-        }
-    }
-}
-
-static int find_clut_stage_slot(u16 rx, u16 ry, u16 min_w) {
-    u32 i;
-    for (i = 0; i < NDS_CLUT_STAGES; i++) {
-        if (s_clut_stage[i].valid && s_clut_stage[i].y == ry &&
-            rx >= s_clut_stage[i].x && (u32)(rx - s_clut_stage[i].x) + min_w <= s_clut_stage[i].w) {
-            return (int)i;
-        }
-    }
-    return -1;
-}
-
-static u32 alloc_clut_stage(u16 rx, u16 ry, u16 rw) {
-    u32 i, oldest = 0, oldest_age = 0xFFFFFFFFu;
-    for (i = 0; i < NDS_CLUT_STAGES; i++) {
-        if (s_clut_stage[i].valid && s_clut_stage[i].x == rx && s_clut_stage[i].y == ry) {
-            s_clut_stage[i].w = rw > 256u ? 256u : rw;
-            s_clut_stage[i].age = ++s_cache_age;
-            return i;
-        }
-        if (!s_clut_stage[i].valid) {
-            oldest = i;
-            oldest_age = 0;
-            break;
-        }
-        if (s_clut_stage[i].age < oldest_age) {
-            oldest_age = s_clut_stage[i].age;
-            oldest = i;
-        }
-    }
-    s_clut_stage[oldest].valid = 1;
-    s_clut_stage[oldest].x = rx;
-    s_clut_stage[oldest].y = ry;
-    s_clut_stage[oldest].w = rw > 256u ? 256u : rw;
-    s_clut_stage[oldest].age = ++s_cache_age;
-    return oldest;
-}
-
-static u32 feed_load_words(const u32 *words, u32 max_words) {
-    u32 consumed = 0u;
-    int cur_tslot = -1;
-    u16 *cur_dst = NULL;
-    u8 cur_cx = 0xFFu;
-    u8 cur_cy = 0xFFu;
-
-    vramSetBankA(VRAM_A_LCD);
-    vramSetBankB(VRAM_B_LCD);
-    vramSetBankC(VRAM_C_LCD);
-    vramSetBankD(VRAM_D_LCD);
-
-    while (consumed < max_words && s_load_px_idx < s_load_px_total) {
-        u32 w = words[consumed++];
-        int half;
-        for (half = 0; half < 2 && s_load_px_idx < s_load_px_total; half++) {
-            u16 px = (u16)(half == 0 ? (w & 0xFFFFu) : (w >> 16));
-            u16 lx_full = (u16)((s_load_x + s_load_cur_x) & 1023u);
-            u16 ly_full = (u16)((s_load_y + s_load_cur_y) & 511u);
-            u8 cx = (u8)(lx_full >> 6);
-            u8 cy = (u8)(ly_full >> 8);
-
-            if (s_load_h == 1u && s_load_px_idx < 256u && s_load_stage_idx >= 0) {
-                stage_lcd_ptr((u32)s_load_stage_idx)[s_load_px_idx] = px;
-            }
-
-            if (cx != cur_cx || cy != cur_cy) {
-                cur_cx = cx;
-                cur_cy = cy;
-                cur_tslot = find_tpage_slot(cx, cy);
-                if (cur_tslot < 0 && s_load_h > 1u) {
-                    cur_tslot = (int)alloc_tpage_slot(cx, cy);
-                    tpage_bank_lcd((u32)cur_tslot);
-                }
-                if (cur_tslot >= 0) {
-                    cur_dst = tpage_lcd_ptr((u32)cur_tslot);
-                    s_tpages[cur_tslot].dirty15 = 0;
-                } else {
-                    cur_dst = NULL;
-                }
-            }
-
-            if (cur_dst != NULL) {
-                cur_dst[((ly_full & 255u) << 6) | (lx_full & 63u)] = px;
-            }
-
-            s_load_px_idx++;
-            s_load_cur_x++;
-            if (s_load_cur_x >= s_load_w) {
-                s_load_cur_x = 0;
-                s_load_cur_y++;
-            }
-        }
-    }
-
-    vramSetBankA(VRAM_A_TEXTURE);
-    vramSetBankB(VRAM_B_TEXTURE);
-    vramSetBankC(VRAM_C_TEXTURE);
-    vramSetBankD(VRAM_D_TEXTURE);
-    return consumed;
-}
-
-static u32 bind_ps1_texture(u16 tpage, u16 clut_word) {
-    u8 tp = (u8)((tpage >> 7) & 3u);
-    u8 cx = (u8)(tpage & 0xFu);
-    u8 cy = (u8)((tpage >> 4) & 1u);
-    u32 tslot = alloc_tpage_slot(cx, cy);
-    u32 tex_fmt;
-    u32 tex_w;
-    u32 tex_param;
-
-    if (tp == 0u) {
-        tex_fmt = (u32)GL_RGB16;
-        tex_w = (u32)TEXTURE_SIZE_256;
-    } else if (tp == 1u) {
-        tex_fmt = (u32)GL_RGB256;
-        tex_w = (u32)TEXTURE_SIZE_128;
-    } else {
-        tex_fmt = (u32)GL_RGBA;
-        tex_w = (u32)TEXTURE_SIZE_64;
-        if (!s_tpages[tslot].dirty15) {
-            u16 *tp_ptr;
-            u32 k;
-            tpage_bank_lcd(tslot);
-            tp_ptr = tpage_lcd_ptr(tslot);
-            for (k = 0; k < NDS_TPAGE_WORDS; k++) {
-                u16 px = tp_ptr[k];
-                if ((px & 0x7FFFu) != 0u) {
-                    tp_ptr[k] = px | 0x8000u;
-                }
-            }
-            tpage_bank_tex(tslot);
-            s_tpages[tslot].dirty15 = 1;
-        }
-    }
-
-    tex_param = (tslot * 4096u) | (tex_w << 20) | ((u32)TEXTURE_SIZE_256 << 23) | (tex_fmt << 26);
-    if (tp < 2u) {
-        u16 ncolors = (tp == 0u) ? 16u : 256u;
-        u32 i;
-        int cslot = -1;
-        u32 oldest = 0, oldest_age = 0xFFFFFFFFu;
-
-        tex_param |= (u32)GL_TEXTURE_COLOR0_TRANSPARENT;
-
-        for (i = 0; i < NDS_CLUT_SLOTS; i++) {
-            if (s_cluts[i].valid && s_cluts[i].clut_word == clut_word && s_cluts[i].is_8bpp == (tp == 1u)) {
-                cslot = (int)i;
-                s_cluts[i].age = ++s_cache_age;
-                break;
-            }
-            if (!s_cluts[i].valid) {
-                oldest = i;
-                oldest_age = 0;
-                break;
-            }
-            if (s_cluts[i].age < oldest_age) {
-                oldest_age = s_cluts[i].age;
-                oldest = i;
-            }
-        }
-
-        if (cslot < 0) {
-            u16 cx_px = (u16)((clut_word & 0x3Fu) << 4);
-            u16 cy_px = (u16)((clut_word >> 6) & 0x1FFu);
-            int st = find_clut_stage_slot(cx_px, cy_px, ncolors);
-            int src_tp = find_tpage_slot((u8)(cx_px >> 6), (u8)(cy_px >> 8));
-            u16 *pal_dst;
-
-            cslot = (int)oldest;
-            if (!s_cluts[cslot].valid) {
-                s_nds_stats.vram_pal_bytes_used += 512u;
-            }
-            s_cluts[cslot].valid = 1;
-            s_cluts[cslot].clut_word = clut_word;
-            s_cluts[cslot].is_8bpp = (u8)(tp == 1u);
-            s_cluts[cslot].age = ++s_cache_age;
-
-            vramSetBankE(VRAM_E_LCD);
-            pal_dst = clut_lcd_ptr((u32)cslot);
-            if (st >= 0) {
-                u16 *src = stage_lcd_ptr((u32)st) + (cx_px - s_clut_stage[st].x);
-                for (i = 0; i < ncolors; i++) {
-                    u16 col = src[i];
-                    pal_dst[i] = (col == 0u) ? 0u : (u16)(col | 0x8000u);
-                }
-            } else if (src_tp >= 0) {
-                u8 last_cx = 0xFFu;
-                int tp_slot = -1;
-                u16 *tp_ptr = NULL;
-                u8 cy = (u8)(cy_px >> 8);
-                u16 ly_row = (u16)((cy_px & 255u) << 6);
-
-                vramSetBankA(VRAM_A_LCD);
-                vramSetBankB(VRAM_B_LCD);
-                vramSetBankC(VRAM_C_LCD);
-                vramSetBankD(VRAM_D_LCD);
-                for (i = 0; i < ncolors; i++) {
-                    u16 gx = (u16)((cx_px + i) & 1023u);
-                    u8 cx = (u8)(gx >> 6);
-                    u16 col = 0u;
-                    if (cx != last_cx) {
-                        last_cx = cx;
-                        tp_slot = find_tpage_slot(cx, cy);
-                        tp_ptr = (tp_slot >= 0) ? tpage_lcd_ptr((u32)tp_slot) : NULL;
-                    }
-                    if (tp_ptr != NULL) {
-                        col = tp_ptr[ly_row | (gx & 63u)];
-                    }
-                    pal_dst[i] = (col == 0u) ? 0u : (u16)(col | 0x8000u);
-                }
-                vramSetBankA(VRAM_A_TEXTURE);
-                vramSetBankB(VRAM_B_TEXTURE);
-                vramSetBankC(VRAM_C_TEXTURE);
-                vramSetBankD(VRAM_D_TEXTURE);
-            } else {
-                for (i = 0; i < ncolors; i++) {
-                    pal_dst[i] = (i == 0u) ? 0u : 0xFFFFu;
-                }
-            }
-            vramSetBankE(VRAM_E_TEX_PALETTE);
-        }
-        GFX_PAL_FORMAT = ((u32)cslot * 512u) >> 4;
-    }
-
-    GFX_TEX_FORMAT = tex_param;
-    return tex_param;
 }
 
 static inline s16 next_poly_z(void) {
@@ -525,9 +134,15 @@ static void submit_polygon(const u32 *words, u32 cmd) {
 
     z = next_poly_z();
     if (is_textured) {
-        bind_ps1_texture(tpage, clut);
+        u8 umax = 0;
+        for (k = 0; k < nverts; k++) {
+            if (u[k] > umax) umax = u[k];
+        }
+        if (!ntex_bind(tpage, clut, umax)) {
+            ntex_unbind();
+        }
     } else {
-        GFX_TEX_FORMAT = 0;
+        ntex_unbind();
     }
 
     glPolyFmt(poly_alpha | POLY_CULL_NONE | POLY_ID(is_semi ? 1 : 0) | POLY_DEPTH_TEST_LESS | POLY_MODULATION);
@@ -639,9 +254,12 @@ static void submit_rect(const u32 *words, u32 cmd) {
 
     z = next_poly_z();
     if (is_textured) {
-        bind_ps1_texture(s_tpage_word, clut);
+        u32 um = (u32)u0 + (u32)w - 1u;
+        if (!ntex_bind(s_tpage_word, clut, (u8)(um > 255u ? 255u : um))) {
+            ntex_unbind();
+        }
     } else {
-        GFX_TEX_FORMAT = 0;
+        ntex_unbind();
     }
 
     glPolyFmt(poly_alpha | POLY_CULL_NONE | POLY_ID(2) | POLY_DEPTH_TEST_LESS | POLY_MODULATION);
@@ -661,6 +279,29 @@ static void submit_rect(const u32 *words, u32 cmd) {
     glEnd();
 
     s_nds_stats.rects_count++;
+    s_nds_stats.poly_submitted++;
+    s_frame_dirty = 1;
+}
+
+static void submit_fill(u16 fx, u16 fy, u16 fw, u16 fh, u32 rgb) {
+    s16 z;
+    s32 x0 = (s32)fx - s_fb_x, y0 = (s32)fy - s_fb_y;
+    s32 x1 = x0 + fw, y1 = y0 + fh;
+    if (s_nds_stats.poly_submitted >= NDS_MAX_POLYS || s_nds_stats.vtx_submitted + 4u >= NDS_MAX_VERTS) {
+        s_nds_stats.poly_dropped_limit++;
+        return;
+    }
+    z = next_poly_z();
+    ntex_unbind();
+    glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(4) | POLY_DEPTH_TEST_LESS);
+    glBegin(GL_QUADS);
+    glColor3b((u8)rgb, (u8)(rgb >> 8), (u8)(rgb >> 16));
+    glVertex3v16((v16)(x0 << 4), (v16)(y0 << 4), (v16)z);
+    glVertex3v16((v16)(x1 << 4), (v16)(y0 << 4), (v16)z);
+    glVertex3v16((v16)(x1 << 4), (v16)(y1 << 4), (v16)z);
+    glVertex3v16((v16)(x0 << 4), (v16)(y1 << 4), (v16)z);
+    glEnd();
+    s_nds_stats.vtx_submitted += 4u;
     s_nds_stats.poly_submitted++;
     s_frame_dirty = 1;
 }
@@ -733,12 +374,7 @@ void nds_gpu_init(void) {
     s_gpu_inited = 1;
     videoSetMode(MODE_0_3D);
     glInit();
-    vramSetBankA(VRAM_A_TEXTURE);
-    vramSetBankB(VRAM_B_TEXTURE);
-    vramSetBankC(VRAM_C_TEXTURE);
-    vramSetBankD(VRAM_D_TEXTURE);
-    vramSetBankE(VRAM_E_TEX_PALETTE);
-    vramSetBankG(VRAM_G_LCD);
+    ntex_init();
 
     glEnable(GL_TEXTURE_2D | GL_BLEND | GL_ALPHA_TEST);
     glAlphaFunc(1);
@@ -754,6 +390,8 @@ void nds_gpu_init(void) {
 
 void nds_gpu_begin_frame(void) {
     nds_gte_reset_hints();
+    s_nds_stats.last_frame_polys = s_nds_stats.poly_submitted;
+    s_nds_stats.last_frame_dropped = s_nds_stats.poly_dropped_limit;
     s_nds_stats.poly_submitted = 0;
     s_nds_stats.poly_dropped_limit = 0;
     s_nds_stats.vtx_submitted = 0;
@@ -762,7 +400,6 @@ void nds_gpu_begin_frame(void) {
     s_nds_stats.rects_count = 0;
     s_nds_stats.lines_count = 0;
 
-    glClearColor((uint8_t)(s_clear_r >> 3), (uint8_t)(s_clear_g >> 3), (uint8_t)(s_clear_b >> 3), 31);
     glResetMatrixStack();
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
@@ -777,9 +414,22 @@ void nds_gpu_end_frame(void) {
     if (!s_in_frame) {
         return;
     }
+    ntex_before_flush();
+    glClearColor((uint8_t)(s_clear_r >> 3), (uint8_t)(s_clear_g >> 3), (uint8_t)(s_clear_b >> 3), 31);
     glFlush(0);
+    ntex_after_flush();
     s_nds_stats.frame_count++;
     s_in_frame = 0;
+}
+
+/* Present the frame accumulated since the last flip. GX swaps at the next hardware vblank and keeps re-rendering the
+ * last submitted scene until then, so frames are never shown half-built and nothing flickers between flips. */
+void nds_gpu_present(void) {
+    if (!s_in_frame || !s_frame_dirty) {
+        return;
+    }
+    nds_gpu_end_frame();
+    nds_gpu_begin_frame();
 }
 
 int nds_gpu_frame_dirty(void) {
@@ -813,7 +463,7 @@ void gpu_soft_reset(void) {
     s_clear_r = 0;
     s_clear_g = 0;
     s_clear_b = 0;
-    s_load_active = 0;
+    ntex_load_cancel();
     s_read_active = 0;
     s_gpuread_latch = 0;
 
@@ -825,7 +475,7 @@ void gpu_soft_reset(void) {
     s_env.e[5] = 0xE6000000u;
 
     if (s_gpu_inited) {
-        clear_vram_caches();
+        ntex_reset();
     }
     if (s_tap != NULL) {
         s_tap(GPU_SOFT_TAP_RESET, NULL, 0u, s_tap_user);
@@ -863,15 +513,11 @@ u32 gpu_soft_gp0(const u32 *words, u32 count) {
         return 0u;
     }
 
-    if (s_load_active) {
-        u32 feed = feed_load_words(&words[i], count - i);
+    if (ntex_load_active()) {
+        u32 feed = ntex_load_feed(&words[i], count - i);
         i += feed;
         if (s_tap != NULL && feed != 0u) {
             s_tap(GPU_SOFT_TAP_GP0_DATA, words, feed, s_tap_user);
-        }
-        if (s_load_px_idx >= s_load_px_total) {
-            s_load_active = 0;
-            s_load_stage_idx = -1;
         }
     }
 
@@ -911,13 +557,23 @@ u32 gpu_soft_gp0(const u32 *words, u32 count) {
                 u16 fy = (u16)((words[i + 1u] >> 16) & 0x1FFu);
                 u16 fw = (u16)(words[i + 2u] & 0x3FFu);
                 u16 fh = (u16)((words[i + 2u] >> 16) & 0x1FFu);
+                int in_draw = fx >= (u16)s_clip_x0 && fy >= (u16)s_clip_y0 &&
+                              fx <= (u16)s_clip_x1 && fy <= (u16)s_clip_y1;
                 if (fw >= 200u && fh >= 180u &&
                     (fy == (u16)s_fb_y || (s_display.start_y == fy && s_display.start_x == fx))) {
+                    /* a full-screen clear of the draw buffer: the GX rear plane */
                     s_clear_r = (u8)(w0 & 0xFFu);
                     s_clear_g = (u8)((w0 >> 8) & 0xFFu);
                     s_clear_b = (u8)((w0 >> 16) & 0xFFu);
                     s_nds_stats.last_clear_rgb = w0 & 0xFFFFFFu;
                     s_frame_dirty = 1;
+                } else if (in_draw) {
+                    /* a partial fill inside the draw buffer: an opaque rectangle in painter order */
+                    submit_fill(fx, fy, fw, fh, w0);
+                } else if (fw != 0u && fh != 0u) {
+                    /* a fill elsewhere in VRAM changes texture data */
+                    u16 c15 = (u16)(((w0 >> 3) & 0x1Fu) | (((w0 >> 11) & 0x1Fu) << 5) | (((w0 >> 19) & 0x1Fu) << 10));
+                    ntex_fill(fx, fy, fw, fh, c15);
                 }
             }
             i += 3u;
@@ -937,6 +593,7 @@ u32 gpu_soft_gp0(const u32 *words, u32 count) {
             } else if (op == 0xE4u) {
                 s_clip_x1 = (s16)(w0 & 0x3FFu);
                 s_clip_y1 = (s16)((w0 >> 10) & 0x3FFu);
+                ntex_note_draw_area((u16)s_clip_x0, (u16)s_clip_y0, (u16)s_clip_x1, (u16)s_clip_y1);
             } else if (op == 0xE5u) {
                 s_ofs_x = sext11(w0);
                 s_ofs_y = sext11(w0 >> 11);
@@ -1015,6 +672,9 @@ u32 gpu_soft_gp0(const u32 *words, u32 count) {
             if (s_tap) s_tap(GPU_SOFT_TAP_GP0_CMD, &words[i], 4u, s_tap_user);
             s_soft_stats.commands++;
             s_soft_stats.transfers++;
+            ntex_move((u16)(words[i + 1u] & 0x3FFu), (u16)((words[i + 1u] >> 16) & 0x1FFu),
+                      (u16)(words[i + 2u] & 0x3FFu), (u16)((words[i + 2u] >> 16) & 0x1FFu),
+                      (u16)(((words[i + 3u] - 1u) & 0x3FFu) + 1u), (u16)((((words[i + 3u] >> 16) - 1u) & 0x1FFu) + 1u));
             i += 4u;
             cmds++;
         } else if (op >= 0xA0u && op <= 0xBFu) {
@@ -1027,33 +687,18 @@ u32 gpu_soft_gp0(const u32 *words, u32 count) {
             s_soft_stats.transfers++;
             s_nds_stats.tex_uploads++;
 
-            s_load_x = (u16)(words[i + 1u] & 0x3FFu);
-            s_load_y = (u16)((words[i + 1u] >> 16) & 0x1FFu);
-            s_load_w = (u16)(((words[i + 2u] - 1u) & 0x3FFu) + 1u);
-            s_load_h = (u16)((((words[i + 2u] >> 16) - 1u) & 0x1FFu) + 1u);
-            s_load_cur_x = 0u;
-            s_load_cur_y = 0u;
-            s_load_px_idx = 0u;
-            s_load_px_total = (u32)s_load_w * (u32)s_load_h;
-            invalidate_cluts_overlapping(s_load_x, s_load_y, s_load_w, s_load_h);
-            if (s_load_h == 1u && s_load_w >= 16u && s_load_w <= 256u) {
-                s_load_stage_idx = (s8)alloc_clut_stage(s_load_x, s_load_y, s_load_w);
-            } else {
-                s_load_stage_idx = -1;
-            }
-            s_load_active = (s_load_px_total > 0u);
+            ntex_load_begin((u16)(words[i + 1u] & 0x3FFu),
+                            (u16)((words[i + 1u] >> 16) & 0x1FFu),
+                            (u16)(((words[i + 2u] - 1u) & 0x3FFu) + 1u),
+                            (u16)((((words[i + 2u] >> 16) - 1u) & 0x1FFu) + 1u));
             i += 3u;
             cmds++;
 
-            if (s_load_active && i < count) {
+            if (ntex_load_active() && i < count) {
                 const u32 *dstart = &words[i];
-                u32 feed = feed_load_words(dstart, count - i);
+                u32 feed = ntex_load_feed(dstart, count - i);
                 i += feed;
                 if (s_tap && feed != 0u) s_tap(GPU_SOFT_TAP_GP0_DATA, dstart, feed, s_tap_user);
-                if (s_load_px_idx >= s_load_px_total) {
-                    s_load_active = 0;
-                    s_load_stage_idx = -1;
-                }
             }
         } else if (op >= 0xC0u && op <= 0xDFu) {
             u16 rw, rh;
@@ -1066,6 +711,11 @@ u32 gpu_soft_gp0(const u32 *words, u32 count) {
             s_soft_stats.transfers++;
             rw = (u16)(((words[i + 2u] - 1u) & 0x3FFu) + 1u);
             rh = (u16)((((words[i + 2u] >> 16) - 1u) & 0x1FFu) + 1u);
+            s_read_x = (u16)(words[i + 1u] & 0x3FFu);
+            s_read_y = (u16)((words[i + 1u] >> 16) & 0x1FFu);
+            s_read_w = rw;
+            s_read_cx = 0;
+            s_read_cy = 0;
             s_read_words_left = ((u32)rw * (u32)rh + 1u) >> 1;
             s_read_active = (s_read_words_left > 0u);
             i += 3u;
@@ -1094,7 +744,7 @@ void gpu_soft_gp1(u32 word) {
             gpu_soft_reset();
             break;
         case 0x01u:
-            s_load_active = 0;
+            ntex_load_cancel();
             s_read_active = 0;
             break;
         case 0x02u:
@@ -1109,6 +759,8 @@ void gpu_soft_gp1(u32 word) {
         case 0x05u:
             s_display.start_x = (u16)(arg & 0x3FFu);
             s_display.start_y = (u16)((arg >> 10) & 0x1FFu);
+            /* PS1 display flip (PutDispEnv): everything drawn since the previous flip is the frame that becomes visible now. */
+            nds_gpu_present();
             break;
         case 0x06u:
             s_display.hrange_x1 = (u16)(arg & 0xFFFu);
@@ -1158,6 +810,15 @@ u32 gpu_soft_status(void) {
 u32 gpu_soft_gpuread(void) {
     if (s_read_active && s_read_words_left > 0u) {
         u32 v = 0;
+        int half;
+        for (half = 0; half < 2; half++) {
+            u16 px = ntex_read_pixel((u16)((s_read_x + s_read_cx) & 1023u), (u16)((s_read_y + s_read_cy) & 511u));
+            v |= (u32)px << (half * 16);
+            if (++s_read_cx >= s_read_w) {
+                s_read_cx = 0;
+                s_read_cy++;
+            }
+        }
         s_read_words_left--;
         if (s_read_words_left == 0u) {
             s_read_active = 0;
@@ -1175,7 +836,7 @@ void gpu_soft_display(GpuSoftDisplay *out) {
 }
 
 int gpu_soft_xfer_pending(void) {
-    return s_load_active;
+    return ntex_load_active();
 }
 
 void gpu_soft_stats(GpuSoftStats *out) {

@@ -25,11 +25,15 @@ typedef struct {
     u32 vram_tex_bytes_used;
     u32 vram_pal_bytes_used;
     u32 last_clear_rgb;
+    u32 last_frame_polys;
+    u32 last_frame_dropped;
+    u32 region_mask;
 } NdsGpuStats;
 
 void nds_gpu_init(void);
 void nds_gpu_begin_frame(void);
 void nds_gpu_end_frame(void);
+void nds_gpu_present(void);
 int nds_gpu_frame_dirty(void);
 void nds_gpu_get_stats(NdsGpuStats *out);
 void nds_gpu_draw_test_scene(u32 frame_idx);
