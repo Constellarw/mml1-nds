@@ -8,6 +8,7 @@ from nds_syms import parse_overlays_yaml
 
 UP_PC_SOURCES = [
     "upstream/mml1/src/pc/runtime/hooks.c",
+    "upstream/mml1/src/pc/runtime/pad_script.c",
     "upstream/mml1/src/pc/runtime/clock.c",
     "upstream/mml1/src/pc/runtime/pad.c",
     "upstream/mml1/src/pc/runtime/cpu_time.c",

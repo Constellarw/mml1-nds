@@ -17,6 +17,9 @@
 #include "sound_clock.h"
 
 #include "nds_sdk.h"
+#ifdef MML1_AUTOPILOT
+#include "pad_script.h"
+#endif
 #include <stdio.h>
 #include <string.h>
 
@@ -44,6 +47,10 @@ static u32 real_vblanks(void) {
 }
 
 static u32 s_logic_ticks;
+#ifdef MML1_AUTOPILOT
+static u32 s_ap_pass, s_ap_cd, s_ap_since;
+static int s_ap_presses = -1;
+#endif
 static u32 s_idle_ticks;   /* bus-clock ticks spent waiting for the real clock */
 static u32 s_cpu100;       /* busy CPU per presented frame, in 1/100 vblank */
 static u32 s_fps10, s_lps10, s_spd;
@@ -156,6 +163,13 @@ static void on_game_vblank(u32 vblank) {
         printf("G/f V:%-5u C:%-5u X:%-6u\nM:%-4u N:%-4u CPU:%u.%02uvb/f \n",
                (unsigned)s_rtps_f, (unsigned)s_cmd_f, (unsigned)s_xfer_f, (unsigned)s_mvm_f, (unsigned)s_ncl_f,
                (unsigned)(s_cpu100 / 100u), (unsigned)(s_cpu100 % 100u));
+#ifdef MML1_AUTOPILOT
+        {
+            const u8 *gw = (const u8 *)ps1_to_host(0x800C1B60u);
+            printf("AP:%d P:%-6u cd:%u+%-5u\nST:%02X %02X %02X %02X \n", s_ap_presses, (unsigned)s_ap_pass,
+                   (unsigned)s_ap_cd, (unsigned)s_ap_since, gw[0], gw[1], gw[2], gw[3]);
+        }
+#endif
         fflush(stdout);
     }
 }
@@ -298,6 +312,30 @@ int nds_run_overlay_selftest(char *report, size_t report_size) {
     return 0;
 }
 
+
+#ifdef MML1_AUTOPILOT
+/* Test builds only: replay a press script (upstream's pc_game --press-file grammar, moments pass:P / cd:N+K) from
+ * fat:/mml1/autopilot.press, ORed into the DS keys, so long routes can be driven in an emulator. */
+static void on_ap_pass(const PcPassEvent *ev) {
+    int changed = 0;
+    u16 mask;
+    s_ap_pass = ev->pass;
+    s_ap_cd = ev->cd;
+    s_ap_since = ev->since;
+    if (s_ap_presses <= 0) return;
+    mask = pc_pad_script_step(ev, &changed);
+    nds_pad_set_script_mask(mask);
+}
+static void nds_autopilot_init(void) {
+    char err[160];
+    FILE *f = fopen("fat:/mml1/autopilot.press", "r");
+    if (f == NULL) return;
+    fclose(f);
+    s_ap_presses = pc_pad_script_add_file("fat:/mml1/autopilot.press", err, sizeof(err));
+    if (s_ap_presses < 0) nocashMessage(err);
+}
+#endif
+
 static int try_boot_game(char *err, size_t err_size) {
     PcExeLoad exe;
     u32 bss_start, bss_end;
@@ -320,6 +358,10 @@ static int try_boot_game(char *err, size_t err_size) {
     s_virt_vb = 0;
     pc_clock_set_vblank_observer(on_game_vblank);
     pc_hooks_set_pads_update(on_pads_update);
+#ifdef MML1_AUTOPILOT
+    nds_autopilot_init();
+    pc_hooks_set_input_observer(on_ap_pass);
+#endif
 
     nds_console_init();
     consoleClear();

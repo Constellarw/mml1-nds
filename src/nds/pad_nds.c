@@ -6,6 +6,7 @@
 static u16 s_pad_mask;
 static int s_l2_held;
 static int s_r2_held;
+static u16 s_script_mask;   /* autopilot builds: the press script's buttons, ORed in */
 
 static u16 nds_pad_source(void) {
     return s_pad_mask;
@@ -53,8 +54,15 @@ void nds_pad_poll(void) {
         }
     }
 
+    mask |= s_script_mask;
     s_pad_mask = mask;
     pc_pad_set_mask(mask);
+}
+
+void nds_pad_set_script_mask(u16 mask) {
+    s_script_mask = mask;
+    s_pad_mask = (u16)(s_pad_mask | mask);
+    pc_pad_set_mask(s_pad_mask);
 }
 
 int nds_pad_l2_held(void) {

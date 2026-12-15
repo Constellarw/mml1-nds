@@ -51,6 +51,7 @@ void nds_console_set_active(int active);
 /* Input + Touch L2/R2 */
 void nds_pad_init(void);
 void nds_pad_poll(void);
+void nds_pad_set_script_mask(unsigned short mask);
 int nds_pad_l2_held(void);
 int nds_pad_r2_held(void);
 
