@@ -44,6 +44,8 @@ static u32 real_vblanks(void) {
 }
 
 static u32 s_logic_ticks;
+static u32 s_idle_ticks;   /* bus-clock ticks spent waiting for the real clock */
+static u32 s_cpu100;       /* busy CPU per presented frame, in 1/100 vblank */
 static u32 s_fps10, s_lps10, s_spd;
 static u32 s_rtps_f, s_mvm_f, s_ncl_f, s_xfer_f, s_cmd_f; /* per presented frame, last window */
 extern uint32_t nds_gte_ops[64];
@@ -75,9 +77,11 @@ static void on_game_vblank(u32 vblank) {
     {
         u32 real = real_vblanks();
         if ((s32)(s_virt_vb - real) > 0) {
+            u32 t0 = cpuGetTiming();
             while ((s32)(s_virt_vb - real_vblanks()) > 0) {
                 swiWaitForVBlank();
             }
+            s_idle_ticks += cpuGetTiming() - t0;
         } else if ((s32)(real - s_virt_vb) > 8) {
             s_virt_vb = real; /* too far behind: drop the debt rather than run fast later */
         }
@@ -85,7 +89,7 @@ static void on_game_vblank(u32 vblank) {
 
     {
         /* live rates over windows of >= 1 s of real time: presented frames, game logic ticks, virtual clock speed */
-        static u32 w_rv, w_fr, w_lt, w_vb, w_rt, w_mv, w_nc, w_xf, w_cm;
+        static u32 w_rv, w_fr, w_lt, w_vb, w_rt, w_mv, w_nc, w_xf, w_cm, w_idle;
         u32 rv = real_vblanks();
         if (rv - w_rv >= 60u) {
             NdsGpuStats g;
@@ -103,6 +107,13 @@ static void on_game_vblank(u32 vblank) {
                 s_ncl_f = (nds_gte_ops[0x06] - w_nc) / fr;
                 s_xfer_f = (nds_gte_xfers - w_xf) / fr;
                 s_cmd_f = (cm - w_cm) / fr;
+                {
+                    /* busy = window - idle, in vblanks (560190 bus ticks each), per presented frame */
+                    u32 idle_vb100 = (u32)(((u64)(s_idle_ticks - w_idle) * 100u) / 560190u);
+                    u32 busy100 = d * 100u > idle_vb100 ? d * 100u - idle_vb100 : 0u;
+                    s_cpu100 = busy100 / fr;
+                    w_idle = s_idle_ticks;
+                }
                 w_rt = rt; w_mv = nds_gte_ops[0x12]; w_nc = nds_gte_ops[0x06]; w_xf = nds_gte_xfers; w_cm = cm;
             }
             w_rv = rv;
@@ -142,8 +153,9 @@ static void on_game_vblank(u32 vblank) {
                (unsigned)ts.tiles_alloc, (unsigned)ts.tiles_failed, (unsigned)ts.frame_slots_used,
                (unsigned)ts.frame_tex_overflow, (unsigned)ts.frame_pal_overflow, (unsigned)ts.swap_waits,
                (unsigned)snd_k, (unsigned)snd_f, (unsigned)snd_v);
-        printf("G/f V:%-5u C:%-5u X:%-6u\nM:%-4u N:%-4u\n",
-               (unsigned)s_rtps_f, (unsigned)s_cmd_f, (unsigned)s_xfer_f, (unsigned)s_mvm_f, (unsigned)s_ncl_f);
+        printf("G/f V:%-5u C:%-5u X:%-6u\nM:%-4u N:%-4u CPU:%u.%02uvb/f \n",
+               (unsigned)s_rtps_f, (unsigned)s_cmd_f, (unsigned)s_xfer_f, (unsigned)s_mvm_f, (unsigned)s_ncl_f,
+               (unsigned)(s_cpu100 / 100u), (unsigned)(s_cpu100 % 100u));
         fflush(stdout);
     }
 }

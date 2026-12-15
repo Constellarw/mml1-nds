@@ -15,6 +15,13 @@ static inline __attribute__((always_inline)) void *nds_memcpy_small(void *d, con
         if (n == 12) { uint32_t a = sw[0], b = sw[1], c = sw[2]; dw[0] = a; dw[1] = b; dw[2] = c; return d; }
         if (n == 16) { uint32_t a = sw[0], b = sw[1], c = sw[2], e = sw[3]; dw[0] = a; dw[1] = b; dw[2] = c; dw[3] = e; return d; }
     }
+    if ((((uintptr_t)d | (uintptr_t)s) & 1u) == 0u) {
+        /* the mesh vertex tables are only halfword aligned */
+        uint16_t *dh = (uint16_t *)d;
+        const uint16_t *sh = (const uint16_t *)s;
+        for (size_t k = 0; k < (n >> 1); k++) dh[k] = sh[k];
+        return d;
+    }
     return (memcpy)(d, s, n);
 }
 #define memcpy(d, s, n) (__builtin_constant_p(n) && ((n) == 4 || (n) == 8 || (n) == 12 || (n) == 16) ? \
@@ -103,4 +110,26 @@ static inline __attribute__((always_inline)) void nds_gte_swc2_i(unsigned int n,
 #define pc_gte_cfc2 nds_gte_cfc2_i
 #define pc_gte_lwc2 nds_gte_lwc2_i
 #define pc_gte_swc2 nds_gte_swc2_i
+
+/* PS1 address -> host pointer (ps1_to_host) inline for RAM and scratchpad; the empty asm launders the pointer so
+ * the compiler cannot reason about which object it points into (the named PS1 globals overlap the RAM image, which
+ * is why the translation was kept out of line). Anything else still goes through ps1_to_host itself. */
+extern unsigned char ps1ram[];
+extern unsigned char g_scratch[];
+void *nds_ps1_to_host_slow(unsigned int addr);
+static inline __attribute__((always_inline)) void *nds_ps1_to_host_i(unsigned int a) {
+    unsigned char *p;
+    if (a - 0x80000000u < 0x800000u) {
+        p = ps1ram + (a & 0x1FFFFFu);
+    } else if (a - 0x1F800000u < 0x2000u) {
+        p = g_scratch + (a - 0x1F800000u);
+    } else {
+        return nds_ps1_to_host_slow(a);
+    }
+    __asm__("" : "+r"(p));
+    return p;
+}
+#ifdef NDS_INLINE_PS1PTR
+#define ps1_to_host nds_ps1_to_host_i
+#endif
 #endif

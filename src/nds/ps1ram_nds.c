@@ -126,3 +126,8 @@ void nds_keep_dsl_exports(void) {
     (void)p;
     (void)c;
 }
+
+/* the out-of-line case of the game build's inline translation (src/nds/include/nds_game_prelude.h) */
+void *nds_ps1_to_host_slow(unsigned int addr) {
+    return ps1_to_host(addr);
+}
