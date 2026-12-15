@@ -43,6 +43,15 @@ static u32 real_vblanks(void) {
     return (u32)(s_tick_acc / NDS_TICKS_PER_VBLANK);
 }
 
+static u32 s_logic_ticks;
+static u32 s_fps10, s_lps10, s_spd;
+
+/* the game's Pads_update runs once per pass of Game_run_frame_loop: count logic ticks there */
+static void on_pads_update(void) {
+    s_logic_ticks++;
+    nds_pad_poll();
+}
+
 static void on_game_vblank(u32 vblank) {
     static u32 s_vb_count = 0;
     static int s_prev_sel_b = 0;
@@ -71,6 +80,23 @@ static void on_game_vblank(u32 vblank) {
         }
     }
 
+    {
+        /* live rates over windows of >= 1 s of real time: presented frames, game logic ticks, virtual clock speed */
+        static u32 w_rv, w_fr, w_lt, w_vb;
+        u32 rv = real_vblanks();
+        if (rv - w_rv >= 60u) {
+            NdsGpuStats g;
+            u32 d = rv - w_rv;
+            nds_gpu_get_stats(&g);
+            s_fps10 = (g.frame_count - w_fr) * 598u / d;
+            s_lps10 = (s_logic_ticks - w_lt) * 598u / d;
+            s_spd = (s_virt_vb - w_vb) * 100u / d;
+            w_rv = rv;
+            w_fr = g.frame_count;
+            w_lt = s_logic_ticks;
+            w_vb = s_virt_vb;
+        }
+    }
     if ((s_vb_count++ % 30u) == 0u && nds_console_is_active()) {
         NdsGpuStats gs;
         NdsTexStats ts;
@@ -84,7 +110,9 @@ static void on_game_vblank(u32 vblank) {
         ntex_get_stats(&ts);
         gpu_soft_stats(&ss);
         nds_get_ram_stats(NULL, NULL, NULL, NULL, NULL, &hp_f);
-        printf("\x1b[4;0HVB:%-6u FR:%-5u RV:%-6u\nPoly:%-4u Tex:%-4u\nGP0:%-7u Heap:%uK \nOVL:%-6s/%-6s/%-7s\nRM:%08X D:%u\nT:%u/%u S:%u O:%u/%u W:%u\n",
+        printf("\x1b[4;0HFPS:%2u.%u LOGIC:%2u.%u/s SPD:%3u%%\nVB:%-6u FR:%-5u RV:%-6u\nPoly:%-4u Tex:%-4u\nGP0:%-7u Heap:%uK \nOVL:%-6s/%-6s/%-7s\nRM:%08X D:%u\nT:%u/%u S:%u O:%u/%u W:%u\n",
+               (unsigned)(s_fps10 / 10u), (unsigned)(s_fps10 % 10u),
+               (unsigned)(s_lps10 / 10u), (unsigned)(s_lps10 % 10u), (unsigned)s_spd,
                (unsigned)s_vb_count,
                (unsigned)gs.frame_count,
                (unsigned)real_vblanks(),
@@ -258,7 +286,7 @@ static int try_boot_game(char *err, size_t err_size) {
     s_tick_acc = 0;
     s_virt_vb = 0;
     pc_clock_set_vblank_observer(on_game_vblank);
-    pc_hooks_set_pads_update(nds_pad_poll);
+    pc_hooks_set_pads_update(on_pads_update);
 
     nds_console_init();
     consoleClear();

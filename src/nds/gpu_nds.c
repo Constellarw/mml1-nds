@@ -126,11 +126,6 @@ static void submit_polygon(const u32 *words, u32 cmd) {
         return;
     }
 
-    /* Probe GTE depth cache telemetry on vertex 0 */
-    {
-        int found = 0;
-        (void)nds_gte_lookup_z(sx[0], sy[0], &found);
-    }
 
     z = next_poly_z();
     if (is_textured) {

@@ -77,9 +77,15 @@ endif
 NDS_EXTRA_CFLAGS :=
 $(RT_OBJS): NDS_EXTRA_CFLAGS := -Isrc/nds/include/pc_compat
 
+# Hot paths (GTE, GP0 decode, OT walk, texture cache) as ARM code: 64-bit multiplies inline, no Thumb helper calls.
+NDS_MODE_CFLAGS :=
+ARM_HOT_OBJS := $(BUILD)/obj/src/nds/gte_nds.o $(BUILD)/obj/src/nds/gpu_nds.o $(BUILD)/obj/src/nds/gpu_tex_nds.o \
+	$(BUILD)/obj/upstream/mml1/src/pc/psyq/libgte.o $(BUILD)/obj/upstream/mml1/src/pc/gpu/gpu_classic.o
+$(ARM_HOT_OBJS): NDS_MODE_CFLAGS := -marm
+
 $(BUILD)/obj/%.o: %.c
 	@mkdir -p $(dir $@)
-	$(CC) $(NDS_EXTRA_CFLAGS) $(NDS_CFLAGS) -c $< -o $@
+	$(CC) $(NDS_EXTRA_CFLAGS) $(NDS_CFLAGS) $(NDS_MODE_CFLAGS) -c $< -o $@
 
 $(BUILD)/obj/%.o: %.S
 	@mkdir -p $(dir $@)

@@ -263,6 +263,10 @@ void pc_gte_ctc2(uint32_t n, uint32_t v) {
 }
 
 void pc_gte_lwc2(uint32_t n, const void *addr) {
+    if (((uintptr_t)addr & 3u) == 0u) {
+        pc_gte_mtc2(n, *(const uint32_t *)addr);
+        return;
+    }
     const unsigned char *b = (const unsigned char *)addr;
     uint32_t value = (uint32_t)b[0] | ((uint32_t)b[1] << 8);
 
@@ -280,6 +284,10 @@ void pc_gte_lwc2(uint32_t n, const void *addr) {
 
 void pc_gte_swc2(uint32_t n, void *addr) {
     uint32_t v = pc_gte_mfc2(n);
+    if (((uintptr_t)addr & 3u) == 0u) {
+        *(uint32_t *)addr = v;
+        return;
+    }
     uint8_t b[4] = {(uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24)};
     memcpy(addr, b, 4);
 }
@@ -412,9 +420,35 @@ static inline void push_sz(uint32_t sz) {
     DATA[R_SZ3] = sz;
 }
 
+/* Fast RTPS: with |TR| < 2^30 the 44-bit accumulator can neither overflow nor wrap at any partial sum
+ * (|TR*4096| < 2^42, |three products| < 2^32), so every acc44/check_mac step is the identity. Returns 0 when
+ * the slow, fully checked path has to run. */
+ITCM_CODE static int rtps_fast(unsigned vi, int64_t m[3], int64_t t44[3]) {
+    const int32_t tx = (int32_t)CTRL[C_TR], ty = (int32_t)CTRL[C_TR + 1], tz = (int32_t)CTRL[C_TR + 2];
+    if ((uint32_t)(tx + 0x40000000) >= 0x80000000u || (uint32_t)(ty + 0x40000000) >= 0x80000000u ||
+        (uint32_t)(tz + 0x40000000) >= 0x80000000u) {
+        return 0;
+    }
+    const int32_t vx = lo16(DATA[2 * vi]), vy = hi16(DATA[2 * vi]), vz = (int16_t)DATA[2 * vi + 1];
+    const uint32_t r0 = CTRL[0], r1 = CTRL[1], r2 = CTRL[2], r3 = CTRL[3], r4 = CTRL[4];
+    const unsigned sh = sf_shift;
+    int64_t a;
+    a = ((int64_t)tx << 12) + (int64_t)(lo16(r0) * vx) + (int64_t)(hi16(r0) * vy) + (int64_t)(lo16(r1) * vz);
+    t44[0] = a; m[0] = (int32_t)(uint32_t)(uint64_t)(a >> sh);
+    a = ((int64_t)ty << 12) + (int64_t)(hi16(r1) * vx) + (int64_t)(lo16(r2) * vy) + (int64_t)(hi16(r2) * vz);
+    t44[1] = a; m[1] = (int32_t)(uint32_t)(uint64_t)(a >> sh);
+    a = ((int64_t)tz << 12) + (int64_t)(lo16(r3) * vx) + (int64_t)(hi16(r3) * vy) + (int64_t)(lo16(r4) * vz);
+    t44[2] = a; m[2] = (int32_t)(uint32_t)(uint64_t)(a >> sh);
+    DATA[R_MAC0 + 1] = (uint32_t)m[0];
+    DATA[R_MAC0 + 2] = (uint32_t)m[1];
+    DATA[R_MAC0 + 3] = (uint32_t)m[2];
+    return 1;
+}
+
 ITCM_CODE static void rtps_vertex(unsigned vi, int last) {
-    int64_t vec[3] = {lo16(DATA[2 * vi]), hi16(DATA[2 * vi]), (int16_t)DATA[2 * vi + 1]};
     int64_t m[3], t44[3];
+    if (!rtps_fast(vi, m, t44)) {
+    int64_t vec[3] = {lo16(DATA[2 * vi]), hi16(DATA[2 * vi]), (int16_t)DATA[2 * vi + 1]};
     for (unsigned r = 0; r < 3; r++) {
         int64_t total = acc44((int)r + 1, (int64_t)ctrl_s32((int)(C_TR + r)) * 4096);
         for (unsigned c = 0; c < 3; c++) {
@@ -423,6 +457,7 @@ ITCM_CODE static void rtps_vertex(unsigned vi, int last) {
         m[r] = shift_mac((int)r + 1, total);
         store_mac((int)r + 1, m[r]);
         t44[r] = wrap44(total);
+    }
     }
     store_ir(1, m[0]);
     store_ir(2, m[1]);
@@ -442,12 +477,12 @@ ITCM_CODE static void rtps_vertex(unsigned vi, int last) {
     if (ovf) {
         flag |= FLAG_DIV;
     }
-    int64_t mac0 = mac0_of(n * ir_val(1) + ctrl_s32(C_OFX));
+    int64_t mac0 = mac0_of((int64_t)(int32_t)n * ir_val(1) + ctrl_s32(C_OFX));
     int64_t sx = clamp64(mac0 >> 16, -0x400, 0x3FF);
     if (sx != mac0 >> 16) {
         flag |= FLAG_SX2;
     }
-    mac0 = mac0_of(n * ir_val(2) + ctrl_s32(C_OFY));
+    mac0 = mac0_of((int64_t)(int32_t)n * ir_val(2) + ctrl_s32(C_OFY));
     int64_t sy = clamp64(mac0 >> 16, -0x400, 0x3FF);
     if (sy != mac0 >> 16) {
         flag |= FLAG_SY2;
@@ -460,7 +495,7 @@ ITCM_CODE static void rtps_vertex(unsigned vi, int last) {
     if (!last) {
         return;
     }
-    mac0 = mac0_of(n * (int16_t)CTRL[C_DQA] + ctrl_s32(C_DQB));
+    mac0 = mac0_of((int64_t)(int32_t)n * (int16_t)CTRL[C_DQA] + ctrl_s32(C_DQB));
     int64_t ir0 = clamp64(mac0 >> 12, 0, 0x1000);
     if (ir0 != mac0 >> 12) {
         flag |= FLAG_IR0;
