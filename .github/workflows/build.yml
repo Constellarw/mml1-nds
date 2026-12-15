@@ -1,0 +1,35 @@
+name: Build MML1-NDS (NTR 4MB)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-nds:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository and upstream submodule
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Pull BlocksDS toolchain container
+        run: docker pull skylyrac/blocksds:slim-v2.0.2
+
+      - name: Configure, build ROM & 44 .dsl overlays, and check 4 MB RAM cap
+        run: make memreport
+
+      - name: Run host unit tests (symbols, GTE equivalence, pak round-trip)
+        run: make host-test
+
+      - name: Upload built .nds and .dsl overlays
+        uses: actions/upload-artifact@v4
+        with:
+          name: mml1-nds-artifacts
+          path: |
+            build/nds/mml1_nds.nds
+            build/nds/sd_card/mml1/ovl/*.dsl
+          if-no-files-found: error

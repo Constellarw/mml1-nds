@@ -1,0 +1,33 @@
+# Build outputs and caches
+build/
+dist/
+*.nds
+*.dsl
+*.elf
+*.map
+*.o
+*.a
+*.d
+*.lst
+__pycache__/
+*.pyc
+.venv/
+
+# User-supplied disc images, extracted assets, and saves (never commit)
+disks/
+extract/
+*.chd
+*.bin
+*.BIN
+*.cue
+*.iso
+*.EXE
+*.XA
+*.STR
+*.tim
+*.vab
+*.sep
+*.pak
+*.mcd
+*.sav
+*.sstate

@@ -1,0 +1,4 @@
+[submodule "upstream/mml1"]
+	path = upstream/mml1
+	url = https://github.com/ch3mic4l/mega_man_legends_1_decompiled.git
+	branch = mml1-1.0

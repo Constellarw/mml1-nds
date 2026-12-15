@@ -1,0 +1,342 @@
+#include "cd_drive.h"
+#include "cd_exe.h"
+#include "clock.h"
+#include "coro.h"
+#include "gpu_soft.h"
+#include "gte_state.h"
+#include "hooks.h"
+#include "kernel.h"
+#include "nds_ovl.h"
+#include "nds_port.h"
+#include "pad.h"
+#include "ps1ptr.h"
+#include "r4.h"
+#include "runtime.h"
+#include "snd.h"
+#include "sound_clock.h"
+
+#include "nds_sdk.h"
+#include <stdio.h>
+#include <string.h>
+
+#define US_EXE_SHA1 "ffc08fd2b6113e84dc0e75ba63a4feaca0eb1d46"
+
+extern u8 g_arena[];
+extern u8 g_arena_end[];
+extern u8 pc_main_bss_start[];
+extern u8 pc_main_bss_end[];
+extern const Ps1FnTable pc_r4_main;
+extern void Game_run_frame_loop(void);
+
+static void on_game_vblank(u32 vblank) {
+    (void)vblank;
+    nds_pad_poll();
+    if (nds_gpu_frame_dirty()) {
+        nds_gpu_end_frame();
+        swiWaitForVBlank();
+        nds_gpu_begin_frame();
+    } else {
+        swiWaitForVBlank();
+    }
+}
+
+/* ---- Built-in Flashcard / Emulator Self-Tests ----------------------------- */
+
+static PcCoro *s_coro_main;
+static PcCoro *s_coro_a;
+static PcCoro *s_coro_b;
+static volatile int s_coro_steps;
+
+static void coro_worker_a(void) {
+    for (;;) {
+        s_coro_steps += 1;
+        pc_coro_switch(s_coro_a, s_coro_b);
+    }
+}
+
+static void coro_worker_b(void) {
+    int rounds = 0;
+    for (;;) {
+        s_coro_steps += 10;
+        rounds++;
+        if (rounds >= 5) {
+            pc_coro_switch(s_coro_b, s_coro_main);
+        } else {
+            pc_coro_switch(s_coro_b, s_coro_a);
+        }
+    }
+}
+
+int nds_run_coro_selftest(char *report, size_t report_size) {
+    u32 before_used = 0, after_used = 0;
+
+    nds_get_ram_stats(NULL, NULL, NULL, NULL, &before_used, NULL);
+    s_coro_main = pc_coro_main();
+    s_coro_steps = 0;
+    s_coro_a = pc_coro_new(coro_worker_a, 8192u);
+    s_coro_b = pc_coro_new(coro_worker_b, 8192u);
+
+    pc_coro_switch(s_coro_main, s_coro_a);
+    pc_coro_destroy(s_coro_a);
+    pc_coro_destroy(s_coro_b);
+    s_coro_a = NULL;
+    s_coro_b = NULL;
+
+    nds_get_ram_stats(NULL, NULL, NULL, NULL, &after_used, NULL);
+    if (s_coro_steps != 55) {
+        snprintf(report, report_size, "FAIL coro steps=%d (want 55)", (int)s_coro_steps);
+        return -1;
+    }
+    snprintf(report, report_size, "PASS 10 ARM9 swaps (steps=55, heap d=%dB)",
+             (int)(after_used - before_used));
+    return 0;
+}
+
+int nds_run_gte_selftest(char *report, size_t report_size) {
+    uint32_t sxy2;
+    int16_t sx, sy;
+    int found = 0;
+    uint16_t z;
+
+    pc_gte_reset();
+    nds_gte_reset_hints();
+
+    /* Identity rotation matrix (1.0 = 4096 = 0x1000), H = 200, OFX/Y = 160/120 */
+    pc_gte_ctc2(0, 0x1000u);
+    pc_gte_ctc2(2, 0x1000u);
+    pc_gte_ctc2(4, 0x1000u);
+    pc_gte_ctc2(7, 100u);        /* TRZ = 100 */
+    pc_gte_ctc2(24, 160u << 16);
+    pc_gte_ctc2(25, 120u << 16);
+    pc_gte_ctc2(26, 200u);       /* H = 200 */
+
+    /* V0 = (10, -20, 100) -> Z = 200, scale H/Z = 1.0 -> SXY = (170, 100) */
+    pc_gte_mtc2(0, ((uint32_t)(uint16_t)(int16_t)-20 << 16) | 10u);
+    pc_gte_mtc2(1, 100u);
+    pc_gte_cmd(0x0180001u); /* RTPS (sf=1, lm=0) */
+
+    sxy2 = pc_gte_mfc2(14);
+    sx = (int16_t)(uint16_t)(sxy2 & 0xFFFFu);
+    sy = (int16_t)(uint16_t)(sxy2 >> 16);
+    z = nds_gte_lookup_z(sx, sy, &found);
+
+    if (sx != 170 || sy != 100 || !found || z != 200u) {
+        snprintf(report, report_size, "FAIL GTE (%d,%d) f=%d z=%u", (int)sx, (int)sy, found, (unsigned)z);
+        return -1;
+    }
+    snprintf(report, report_size, "PASS GTE RTPS (%d,%d) sz=%u DTCM hit", (int)sx, (int)sy, (unsigned)z);
+    return 0;
+}
+
+int nds_run_overlay_selftest(char *report, size_t report_size) {
+    u32 before_used = 0, mid_used = 0, after_used = 0;
+    const Mml1OvlDesc *d;
+    u32 fn_addr;
+    void (*fn)(void);
+    const char *nm;
+
+    nds_get_ram_stats(NULL, NULL, NULL, NULL, &before_used, NULL);
+
+    if (nds_ovl_load_by_id("st01") != 0) {
+        snprintf(report, report_size, "FAIL load st01: %s", nds_ovl_last_error());
+        return -1;
+    }
+    d = nds_ovl_active(MML1_OVL_STAGE);
+    if (d == NULL || d->table == NULL || d->table->count == 0u) {
+        snprintf(report, report_size, "FAIL st01 descriptor empty");
+        nds_ovl_unload_slot(MML1_OVL_STAGE);
+        return -1;
+    }
+    fn_addr = d->table->entries[0].addr;
+    fn = pc_ps1_fn(fn_addr);
+    nm = pc_r4_name(fn_addr);
+    if (fn != d->table->entries[0].fn || nm == NULL) {
+        snprintf(report, report_size, "FAIL st01 R4 dispatch mismatch");
+        nds_ovl_unload_slot(MML1_OVL_STAGE);
+        return -1;
+    }
+    nds_get_ram_stats(NULL, NULL, NULL, NULL, &mid_used, NULL);
+
+    if (nds_ovl_load_by_id("st05") != 0) {
+        snprintf(report, report_size, "FAIL swap st05: %s", nds_ovl_last_error());
+        nds_ovl_unload_slot(MML1_OVL_STAGE);
+        return -1;
+    }
+    d = nds_ovl_active(MML1_OVL_STAGE);
+    if (d == NULL || strcmp(d->id, "st05") != 0) {
+        snprintf(report, report_size, "FAIL st05 active check");
+        nds_ovl_unload_slot(MML1_OVL_STAGE);
+        return -1;
+    }
+    nds_ovl_unload_slot(MML1_OVL_STAGE);
+    nds_get_ram_stats(NULL, NULL, NULL, NULL, &after_used, NULL);
+
+    snprintf(report, report_size, "PASS st01(%uKiB)->st05(%u fn), leak=%dB",
+             (unsigned)((mid_used - before_used) / 1024u), (unsigned)d->table->count,
+             (int)(after_used - before_used));
+    return 0;
+}
+
+static int try_boot_game(char *err, size_t err_size) {
+    PcExeLoad exe;
+    u32 bss_start, bss_end;
+
+    if (nds_cd_open_default(err, err_size) != 0) {
+        return -1;
+    }
+    bss_start = ps1_from_host(pc_main_bss_start);
+    bss_end = ps1_from_host(pc_main_bss_end);
+    if (pc_exe_boot_load("ROCK_NEO.EXE", US_EXE_SHA1, bss_start, bss_end, &exe, err, err_size) != 0) {
+        return -1;
+    }
+    pc_clock_set_vblank_observer(on_game_vblank);
+    pc_hooks_set_pads_update(nds_pad_poll);
+
+    nds_console_init();
+    consoleClear();
+    printf("MML1-NDS booting %s...\nSrc: %s\nBSS: 0x%08X + 0x%X\n",
+            "ROCK_NEO.EXE", nds_cd_source_path(), (unsigned)exe.bss.addr, (unsigned)exe.bss.size);
+
+    Game_run_frame_loop();
+    return 0;
+}
+
+static void run_diagnostic_menu(int storage_flags, const char *boot_msg) {
+    static const char *const items[5] = {
+        "RAM Census (4MB Map)",
+        "DSL Overlay Test (st01/st05)",
+        "ARM9 Coroutine Switch Test",
+        "GTE RTPS + DTCM Z-Hint Test",
+        "Boot ROCK_NEO.EXE from Disc"
+    };
+    int cursor = 0;
+    u32 prev_keys = 0;
+    u32 frame = 0;
+    char status[160];
+    int needs_redraw = 1;
+
+    snprintf(status, sizeof(status), "%s", (boot_msg && boot_msg[0]) ? boot_msg : "No disc image found; diagnostic mode.");
+    nds_console_init();
+
+    for (;;) {
+        u32 keys, pressed;
+        NdsGpuStats gs;
+        GpuSoftStats ss;
+        u32 ar_s, ar_e, hp_s, hp_e, hp_u, hp_f;
+
+        nds_gpu_draw_test_scene(frame);
+        nds_gpu_end_frame();
+        swiWaitForVBlank();
+        nds_gpu_begin_frame();
+
+        nds_pad_poll();
+        keys = keysHeld();
+        pressed = keys & ~prev_keys;
+        prev_keys = keys;
+
+        if (pressed & KEY_UP) {
+            cursor = (cursor + 4) % 5;
+            needs_redraw = 1;
+        }
+        if (pressed & KEY_DOWN) {
+            cursor = (cursor + 1) % 5;
+            needs_redraw = 1;
+        }
+        if (pressed & KEY_B) {
+            nds_console_set_active(!nds_console_is_active());
+            needs_redraw = 1;
+        }
+        if ((pressed & KEY_A) || (pressed & KEY_START)) {
+            int sel = (pressed & KEY_START) ? 4 : cursor;
+            if (sel == 0) {
+                nds_get_ram_stats(&ar_s, &ar_e, &hp_s, &hp_e, &hp_u, &hp_f);
+                snprintf(status, sizeof(status),
+                         "PS1:%uKiB Heap:%uKiB free:%uKiB",
+                         (unsigned)((ar_e - ar_s) / 1024u),
+                         (unsigned)(hp_u / 1024u),
+                         (unsigned)(hp_f / 1024u));
+            } else if (sel == 1) {
+                (void)nds_run_overlay_selftest(status, sizeof(status));
+            } else if (sel == 2) {
+                (void)nds_run_coro_selftest(status, sizeof(status));
+            } else if (sel == 3) {
+                (void)nds_run_gte_selftest(status, sizeof(status));
+            } else if (sel == 4) {
+                if (try_boot_game(status, sizeof(status)) == 0) {
+                    return;
+                }
+            }
+            needs_redraw = 1;
+        }
+
+        if (needs_redraw || (frame % 15u) == 0u) {
+            int i;
+            nds_gpu_get_stats(&gs);
+            gpu_soft_stats(&ss);
+            nds_get_ram_stats(&ar_s, &ar_e, &hp_s, &hp_e, &hp_u, &hp_f);
+
+            printf("\x1b[0;0H\x1b[2J");
+            printf("== MML1-NDS (NTR 4MB Flashcard)==\n");
+            printf("FAT:%s NitroFS:%s\n",
+                    (storage_flags & 1) ? "OK" : "NO",
+                    (storage_flags & 2) ? "OK" : "NO");
+            printf("Disc: %s\n",
+                    nds_cd_has_disc() ? nds_cd_source_path() : "none (fat:/mml1/mml1_ds.pak)");
+            printf("OVLs: %u | Heap free: %u KiB\n",
+                    (unsigned)g_mml1_ovl_manifest_count, (unsigned)(hp_f / 1024u));
+            printf("GX: poly=%u vtx=%u gp0=%u\n\n",
+                    (unsigned)gs.poly_submitted, (unsigned)gs.vtx_submitted, (unsigned)ss.commands);
+
+            for (i = 0; i < 5; i++) {
+                printf("%c %s\n", (i == cursor) ? '>' : ' ', items[i]);
+            }
+            printf("\nTouch L/R = PS1 L2/R2 (%s/%s)\n",
+                    nds_pad_l2_held() ? "L2" : "--",
+                    nds_pad_r2_held() ? "R2" : "--");
+            printf("B=Toggle LCD  A=Run  START=Boot\n\n");
+            printf("Result:\n%s\n", status);
+            needs_redraw = 0;
+        }
+        frame++;
+    }
+}
+
+int main(int argc, char **argv) {
+    int storage_flags;
+    u32 held;
+    char err[160] = {0};
+
+    (void)argc;
+    (void)argv;
+
+    /* Clear NOLOAD .ps1arena manually since crt0 only clears .bss */
+    memset(g_arena, 0, (size_t)(g_arena_end - g_arena));
+
+    nds_keep_dsl_exports();
+    nds_console_init();
+    nds_gpu_init();
+    storage_flags = nds_cd_init_storage();
+    nds_ovl_init();
+    nds_pad_init();
+    nds_card_init();
+
+    pc_r4_install(&pc_r4_main);
+    pc_kernel_init();
+    pc_clock_reset();
+    pc_sound_reset();
+    gpu_soft_install();
+
+    scanKeys();
+    held = keysHeld();
+
+    if (nds_cd_has_disc() && (held & KEY_SELECT) == 0u) {
+        if (try_boot_game(err, sizeof(err)) == 0) {
+            return 0;
+        }
+    } else if (held & KEY_SELECT) {
+        snprintf(err, sizeof(err), "SELECT held at boot: diagnostic menu.");
+    }
+
+    run_diagnostic_menu(storage_flags, err);
+    return 0;
+}
