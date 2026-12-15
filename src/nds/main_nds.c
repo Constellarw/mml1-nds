@@ -412,6 +412,9 @@ int main(int argc, char **argv) {
 
     (void)argc;
     (void)argv;
+    if (isDSiMode()) {
+        setCpuClock(true);  /* DSi / 3DS: ARM9 at 134 MHz */
+    }
 
     nocashMessage("MML1: main start");
     /* Clear NOLOAD .ps1arena manually since crt0 only clears .bss */
