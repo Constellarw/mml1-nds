@@ -59,6 +59,7 @@ static void on_game_vblank(u32 vblank) {
      * frame is caught up instead of adding a full real vblank per virtual one. Presenting happens on the game's own
      * display flip (GP1 05h, see gpu_nds.c), never here, so a vblank in the middle of a frame cannot show half of it. */
     s_virt_vb++;
+    nds_prof_poll(s_virt_vb);
     {
         u32 real = real_vblanks();
         if ((s32)(s_virt_vb - real) > 0) {
@@ -83,9 +84,10 @@ static void on_game_vblank(u32 vblank) {
         ntex_get_stats(&ts);
         gpu_soft_stats(&ss);
         nds_get_ram_stats(NULL, NULL, NULL, NULL, NULL, &hp_f);
-        printf("\x1b[4;0HVB:%-6u FR:%-5u\nPoly:%-4u Tex:%-4u\nGP0:%-7u Heap:%uK \nOVL:%-6s/%-6s/%-7s\nRM:%08X D:%u\nT:%u/%u S:%u O:%u/%u W:%u\n",
+        printf("\x1b[4;0HVB:%-6u FR:%-5u RV:%-6u\nPoly:%-4u Tex:%-4u\nGP0:%-7u Heap:%uK \nOVL:%-6s/%-6s/%-7s\nRM:%08X D:%u\nT:%u/%u S:%u O:%u/%u W:%u\n",
                (unsigned)s_vb_count,
                (unsigned)gs.frame_count,
+               (unsigned)real_vblanks(),
                (unsigned)gs.last_frame_polys,
                (unsigned)ts.tex_uploads,
                (unsigned)ss.commands,

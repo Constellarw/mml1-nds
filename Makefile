@@ -12,7 +12,7 @@ PYTHON ?= python3
 NPROC ?= $(shell nproc 2>/dev/null || echo 4)
 BLOCKSDS_WRAP ?= ./tools/blocksds.sh
 
-BUILD := build/nds
+BUILD ?= build/nds
 GEN := $(BUILD)/gen
 SD_OVL := $(BUILD)/sd_card/mml1/ovl
 NITROFS := $(BUILD)/nitrofs
@@ -32,7 +32,9 @@ NDS_INCLUDES := \
 	-Iupstream/mml1/src/pc/data \
 	-Iupstream/mml1/src/pc/card
 
-NDS_CFLAGS := \
+EXTRA_CFLAGS ?=
+
+NDS_CFLAGS := $(EXTRA_CFLAGS) \
 	-mthumb -mcpu=arm946e-s+nofp -std=gnu17 -O2 \
 	-ffunction-sections -fdata-sections \
 	-D__NDS__ -DARM9 -D__BLOCKSDS__ \

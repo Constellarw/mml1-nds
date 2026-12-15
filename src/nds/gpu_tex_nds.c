@@ -172,8 +172,87 @@ static void map_half_lcd(int half) {
     }
 }
 
+/* Uploads requested while the swap is still pending are queued and run once it has happened (at a later bind or
+ * at the latest before the next flush), so building a frame never waits for the hardware vblank. */
+typedef struct {
+    u8 kind;      /* 0 page, 1 palette */
+    u8 slot, cx, cy, tp, n;
+    u16 clut;
+    u32 off, ncolors;
+} PendingUpload;
+
+#define PENDING_MAX 96u
+static PendingUpload s_pend[PENDING_MAX];
+static u32 s_pend_n;
+
+static void upload_page(int half, u32 slot, u8 cx, u8 cy, u8 tp, u8 n);
+static void upload_pal(int half, u32 off, u16 clut, u32 ncolors);
+
+static inline int swap_done(void) {
+    return !s_swap_pending || (s_hw_vb != s_flush_vb && !(GFX_STATUS & (1u << 27)));
+}
+
 /* The back half may be written only once the 3D engine has stopped reading it: after the swap that followed the
  * last flush (the half was the shown one until then). */
+static void ensure_back_lcd(void);
+
+static void run_pending(void) {
+    u32 i;
+    if (s_pend_n == 0u) {
+        return;
+    }
+    ensure_back_lcd();
+    for (i = 0; i < s_pend_n; i++) {
+        PendingUpload *p = &s_pend[i];
+        if (p->kind == 0u) {
+            upload_page(s_back, p->slot, p->cx, p->cy, p->tp, p->n);
+        } else {
+            upload_pal(s_back, p->off, p->clut, p->ncolors);
+        }
+    }
+    s_pend_n = 0;
+}
+
+static void queue_page(u32 slot, u8 cx, u8 cy, u8 tp, u8 n) {
+    if (s_back_lcd || swap_done()) {
+        run_pending();
+        ensure_back_lcd();
+        upload_page(s_back, slot, cx, cy, tp, n);
+        return;
+    }
+    if (s_pend_n >= PENDING_MAX) {
+        run_pending();
+        upload_page(s_back, slot, cx, cy, tp, n);
+        return;
+    }
+    s_pend[s_pend_n].kind = 0;
+    s_pend[s_pend_n].slot = (u8)slot;
+    s_pend[s_pend_n].cx = cx;
+    s_pend[s_pend_n].cy = cy;
+    s_pend[s_pend_n].tp = tp;
+    s_pend[s_pend_n].n = n;
+    s_pend_n++;
+}
+
+static void queue_pal(u32 off, u16 clut, u32 ncolors) {
+    if (s_back_lcd || swap_done()) {
+        run_pending();
+        ensure_back_lcd();
+        upload_pal(s_back, off, clut, ncolors);
+        return;
+    }
+    if (s_pend_n >= PENDING_MAX) {
+        run_pending();
+        upload_pal(s_back, off, clut, ncolors);
+        return;
+    }
+    s_pend[s_pend_n].kind = 1;
+    s_pend[s_pend_n].off = off;
+    s_pend[s_pend_n].clut = clut;
+    s_pend[s_pend_n].ncolors = ncolors;
+    s_pend_n++;
+}
+
 static void ensure_back_lcd(void) {
     if (s_back_lcd) {
         return;
@@ -292,42 +371,49 @@ void ntex_load_cancel(void) {
 }
 
 u32 ntex_load_feed(const u32 *words, u32 max_words) {
-    u32 consumed = 0;
+    /* span-wise: a span is the rest of the current image row inside one 64-pixel tile row */
+    const u16 *src = (const u16 *)words;
+    u32 avail = max_words * 2u;
+    u32 hw = 0;
     u32 regions = 0;
-    u32 cur_ti = 0xFFFFFFFFu;
-    u16 *cur_t = NULL;
-    int cur_fb = 0;
 
-    while (consumed < max_words && s_ld_idx < s_ld_total) {
-        u32 w = words[consumed++];
-        int half;
-        for (half = 0; half < 2 && s_ld_idx < s_ld_total; half++) {
-            u16 px = (u16)(half ? (w >> 16) : (w & 0xFFFFu));
-            u32 x = (u32)(s_ld_x + s_ld_cx) & 1023u;
-            u32 y = (u32)(s_ld_y + s_ld_cy) & 511u;
+    while (hw < avail && s_ld_idx < s_ld_total) {
+        u32 x = (u32)(s_ld_x + s_ld_cx) & 1023u;
+        u32 y = (u32)(s_ld_y + s_ld_cy) & 511u;
+        u32 span = 64u - (x & 63u);
+        u32 k;
+        if (span > (u32)(s_ld_w - s_ld_cx)) span = (u32)(s_ld_w - s_ld_cx);
+        if (span > avail - hw) span = avail - hw;
+        if (span > s_ld_total - s_ld_idx) span = s_ld_total - s_ld_idx;
+
+        if (s_fb_n && in_fb(x, y)) {
+            s_fb_drop += span;
+        } else {
             u32 ti = tile_index(x, y);
-            if (ti != cur_ti) {
-                cur_ti = ti;
-                cur_fb = s_fb_n && in_fb(x, y);
-                cur_t = s_tile[ti];
+            u16 *t = s_tile[ti];
+            if (t == NULL) {
+                for (k = 0; k < span; k++) {
+                    if (src[hw + k] != 0u) {
+                        t = tile_alloc(ti);
+                        break;
+                    }
+                }
+            }
+            if (t != NULL) {
+                u16 *d = t + (((y & 15u) << 6) | (x & 63u));
+                const u16 *sp = src + hw;
+                for (k = 0; k < span; k++) {
+                    d[k] = sp[k];
+                }
                 regions |= 1u << region_index(x, y);
             }
-            if (cur_fb && in_fb(x, y)) {
-                s_fb_drop++;
-            } else {
-                if (cur_t == NULL && px != 0u) {
-                    cur_t = tile_alloc(ti);
-                }
-                if (cur_t != NULL) {
-                    cur_t[((y & 15u) << 6) | (x & 63u)] = px;
-                }
-            }
-            s_ld_idx++;
-            if (++s_ld_cx >= s_ld_w) {
-                s_ld_cx = 0;
-                s_ld_cy++;
-                cur_ti = 0xFFFFFFFFu;
-            }
+        }
+        hw += span;
+        s_ld_idx += span;
+        s_ld_cx = (u16)(s_ld_cx + span);
+        if (s_ld_cx >= s_ld_w) {
+            s_ld_cx = 0;
+            s_ld_cy++;
         }
     }
     while (regions) {
@@ -338,7 +424,7 @@ u32 ntex_load_feed(const u32 *words, u32 max_words) {
     if (s_ld_idx >= s_ld_total) {
         s_ld_active = 0;
     }
-    return consumed;
+    return (hw + 1u) >> 1;
 }
 
 static void bump_rect(u16 x0, u16 y0, u16 w, u16 h) {
@@ -451,8 +537,7 @@ static int get_page(u8 cx, u8 cy, u8 tp, u8 n) {
         if (e->valid && e->head && e->cx == cx && e->cy == cy && e->tp == tp && e->nslots >= n) {
             gen = page_gen(cx, cy, tp == 1u ? 2u : e->nslots);
             if (e->gen != gen) {
-                ensure_back_lcd();
-                upload_page(s_back, i, cx, cy, tp, e->nslots);
+                queue_page(i, cx, cy, tp, e->nslots);
                 e->gen = gen;
             }
             e->age = ++s_age;
@@ -505,8 +590,7 @@ static int get_page(u8 cx, u8 cy, u8 tp, u8 n) {
     ts[best].gen = gen;
     ts[best].age = ++s_age;
     ts[best].frame = s_frame;
-    ensure_back_lcd();
-    upload_page(s_back, best, cx, cy, tp, n);
+    queue_page(best, cx, cy, tp, n);
     return (int)best;
 }
 
@@ -517,7 +601,11 @@ static u32 clut_gen(u16 clut, u32 ncolors) {
     return s_region_gen[r0] + (r1 != r0 ? s_region_gen[r1] * 3u : 0u);
 }
 
-static void upload_pal(int half, u32 off, u16 clut, u32 ncolors, u8 *t0) {
+static u8 clut_t0(u16 clut) {
+    return ntex_read_pixel((u16)((u32)(clut & 0x3Fu) << 4), (u16)((clut >> 6) & 0x1FFu)) == 0u;
+}
+
+static void upload_pal(int half, u32 off, u16 clut, u32 ncolors) {
     u32 x = (u32)(clut & 0x3Fu) << 4;
     u32 y = (u32)(clut >> 6) & 0x1FFu;
     u16 *d = pal_lcd(half, off);
@@ -525,7 +613,6 @@ static void upload_pal(int half, u32 off, u16 clut, u32 ncolors, u8 *t0) {
     for (i = 0; i < ncolors; i++) {
         d[i] = ntex_read_pixel((u16)((x + i) & 1023u), (u16)y);
     }
-    *t0 = d[0] == 0u;
     s_st.pal_uploads++;
 }
 
@@ -542,8 +629,8 @@ static int get_pal(u16 clut, int is8, u8 *t0) {
             PalEntry *e = &p[idx];
             if (e->valid && e->clut == clut) {
                 if (e->gen != gen) {
-                    ensure_back_lcd();
-                    upload_pal(s_back, idx * 32u, clut, 16u, &e->t0);
+                                        queue_pal(idx * 32u, clut, 16u);
+                    e->t0 = clut_t0(clut);
                     e->gen = gen;
                 }
                 e->age = ++s_age;
@@ -570,8 +657,8 @@ static int get_pal(u16 clut, int is8, u8 *t0) {
         p[victim].gen = gen;
         p[victim].age = ++s_age;
         p[victim].frame = s_frame;
-        ensure_back_lcd();
-        upload_pal(s_back, victim * 32u, clut, 16u, &p[victim].t0);
+                queue_pal(victim * 32u, clut, 16u);
+        p[victim].t0 = clut_t0(clut);
         *t0 = p[victim].t0;
         return (int)(victim * 32u);
     } else {
@@ -581,8 +668,8 @@ static int get_pal(u16 clut, int is8, u8 *t0) {
             PalEntry *e = &p[k];
             if (e->valid && e->clut == clut) {
                 if (e->gen != gen) {
-                    ensure_back_lcd();
-                    upload_pal(s_back, PAL8_BASE + k * 512u, clut, 256u, &e->t0);
+                                        queue_pal(PAL8_BASE + k * 512u, clut, 256u);
+                    e->t0 = clut_t0(clut);
                     e->gen = gen;
                 }
                 e->age = ++s_age;
@@ -609,8 +696,8 @@ static int get_pal(u16 clut, int is8, u8 *t0) {
         p[victim].gen = gen;
         p[victim].age = ++s_age;
         p[victim].frame = s_frame;
-        ensure_back_lcd();
-        upload_pal(s_back, PAL8_BASE + victim * 512u, clut, 256u, &p[victim].t0);
+                queue_pal(PAL8_BASE + victim * 512u, clut, 256u);
+        p[victim].t0 = clut_t0(clut);
         *t0 = p[victim].t0;
         return (int)(PAL8_BASE + victim * 512u);
     }
@@ -676,6 +763,7 @@ void ntex_unbind(void) {
 
 void ntex_before_flush(void) {
     u32 i, used = 0;
+    run_pending();
     if (s_back_lcd) {
         map_half_tex(s_back);
         s_back_lcd = 0;

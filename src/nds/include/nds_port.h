@@ -38,6 +38,9 @@ int nds_gpu_frame_dirty(void);
 void nds_gpu_get_stats(NdsGpuStats *out);
 void nds_gpu_draw_test_scene(u32 frame_idx);
 
+/* Test-build PC sampling profiler (src/nds/prof_nds.c) */
+void nds_prof_poll(u32 vblank);
+
 /* Console / UI helpers */
 void nds_console_init(void);
 int nds_console_is_active(void);
