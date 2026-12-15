@@ -72,6 +72,7 @@ static u8 s_clear_r, s_clear_g, s_clear_b;
 /* GP0(A0h) LoadImage streaming state */
 static int s_load_active;
 static u16 s_load_x, s_load_y, s_load_w, s_load_h;
+static u16 s_load_cur_x, s_load_cur_y;
 static u32 s_load_px_idx, s_load_px_total;
 static s8 s_load_stage_idx = -1;
 
@@ -92,7 +93,10 @@ static inline s16 sext11(u32 v) {
     return (s16)(s32)v;
 }
 
-static inline u8 mod_color(u8 c, int raw_tex) {
+static inline u8 mod_color(u8 c, int is_textured, int raw_tex) {
+    if (!is_textured) {
+        return c;
+    }
     if (raw_tex) {
         return 255u;
     }
@@ -144,7 +148,7 @@ static void clear_vram_caches(void) {
     vramSetBankE(VRAM_E_LCD);
     vramSetBankG(VRAM_G_LCD);
 
-    for (i = 0; i < 4u * 64u * 1024u / 2u; i++) {
+    for (i = 0; i < 4u * 128u * 1024u / 2u; i++) {
         ((vu16 *)0x06800000u)[i] = 0;
     }
     for (i = 0; i < (64u * 1024u) / 2u; i++) {
@@ -266,31 +270,66 @@ static u32 alloc_clut_stage(u16 rx, u16 ry, u16 rw) {
     return oldest;
 }
 
-static void feed_load_pixel(u16 px) {
-    u16 lx_full = (u16)((s_load_x + (s_load_px_idx % s_load_w)) & 1023u);
-    u16 ly_full = (u16)((s_load_y + (s_load_px_idx / s_load_w)) & 511u);
-    u8 cx = (u8)(lx_full >> 6);
-    u8 cy = (u8)(ly_full >> 8);
-    int tslot = find_tpage_slot(cx, cy);
+static u32 feed_load_words(const u32 *words, u32 max_words) {
+    u32 consumed = 0u;
+    int cur_tslot = -1;
+    u16 *cur_dst = NULL;
+    u8 cur_cx = 0xFFu;
+    u8 cur_cy = 0xFFu;
 
-    if (s_load_h == 1u && s_load_px_idx < 256u && s_load_stage_idx >= 0) {
-        stage_lcd_ptr((u32)s_load_stage_idx)[s_load_px_idx] = px;
+    vramSetBankA(VRAM_A_LCD);
+    vramSetBankB(VRAM_B_LCD);
+    vramSetBankC(VRAM_C_LCD);
+    vramSetBankD(VRAM_D_LCD);
+
+    while (consumed < max_words && s_load_px_idx < s_load_px_total) {
+        u32 w = words[consumed++];
+        int half;
+        for (half = 0; half < 2 && s_load_px_idx < s_load_px_total; half++) {
+            u16 px = (u16)(half == 0 ? (w & 0xFFFFu) : (w >> 16));
+            u16 lx_full = (u16)((s_load_x + s_load_cur_x) & 1023u);
+            u16 ly_full = (u16)((s_load_y + s_load_cur_y) & 511u);
+            u8 cx = (u8)(lx_full >> 6);
+            u8 cy = (u8)(ly_full >> 8);
+
+            if (s_load_h == 1u && s_load_px_idx < 256u && s_load_stage_idx >= 0) {
+                stage_lcd_ptr((u32)s_load_stage_idx)[s_load_px_idx] = px;
+            }
+
+            if (cx != cur_cx || cy != cur_cy) {
+                cur_cx = cx;
+                cur_cy = cy;
+                cur_tslot = find_tpage_slot(cx, cy);
+                if (cur_tslot < 0 && s_load_h > 1u) {
+                    cur_tslot = (int)alloc_tpage_slot(cx, cy);
+                    tpage_bank_lcd((u32)cur_tslot);
+                }
+                if (cur_tslot >= 0) {
+                    cur_dst = tpage_lcd_ptr((u32)cur_tslot);
+                    s_tpages[cur_tslot].dirty15 = 0;
+                } else {
+                    cur_dst = NULL;
+                }
+            }
+
+            if (cur_dst != NULL) {
+                cur_dst[((ly_full & 255u) << 6) | (lx_full & 63u)] = px;
+            }
+
+            s_load_px_idx++;
+            s_load_cur_x++;
+            if (s_load_cur_x >= s_load_w) {
+                s_load_cur_x = 0;
+                s_load_cur_y++;
+            }
+        }
     }
-    if (tslot >= 0) {
-        u16 *dst;
-        tpage_bank_lcd((u32)tslot);
-        dst = tpage_lcd_ptr((u32)tslot);
-        dst[((ly_full & 255u) << 6) | (lx_full & 63u)] = px;
-        tpage_bank_tex((u32)tslot);
-    } else if (s_load_w >= 16u && s_load_h >= 16u) {
-        u32 nslot = alloc_tpage_slot(cx, cy);
-        u16 *dst;
-        tpage_bank_lcd(nslot);
-        dst = tpage_lcd_ptr(nslot);
-        dst[((ly_full & 255u) << 6) | (lx_full & 63u)] = px;
-        tpage_bank_tex(nslot);
-    }
-    s_load_px_idx++;
+
+    vramSetBankA(VRAM_A_TEXTURE);
+    vramSetBankB(VRAM_B_TEXTURE);
+    vramSetBankC(VRAM_C_TEXTURE);
+    vramSetBankD(VRAM_D_TEXTURE);
+    return consumed;
 }
 
 static u32 bind_ps1_texture(u16 tpage, u16 clut_word) {
@@ -378,15 +417,34 @@ static u32 bind_ps1_texture(u16 tpage, u16 clut_word) {
                     pal_dst[i] = (col == 0u) ? 0u : (u16)(col | 0x8000u);
                 }
             } else if (src_tp >= 0) {
-                u16 *tp_ptr;
-                tpage_bank_lcd((u32)src_tp);
-                tp_ptr = tpage_lcd_ptr((u32)src_tp);
+                u8 last_cx = 0xFFu;
+                int tp_slot = -1;
+                u16 *tp_ptr = NULL;
+                u8 cy = (u8)(cy_px >> 8);
+                u16 ly_row = (u16)((cy_px & 255u) << 6);
+
+                vramSetBankA(VRAM_A_LCD);
+                vramSetBankB(VRAM_B_LCD);
+                vramSetBankC(VRAM_C_LCD);
+                vramSetBankD(VRAM_D_LCD);
                 for (i = 0; i < ncolors; i++) {
-                    u16 lx = (u16)((cx_px + i) & 63u);
-                    u16 col = tp_ptr[((cy_px & 255u) << 6) | lx];
+                    u16 gx = (u16)((cx_px + i) & 1023u);
+                    u8 cx = (u8)(gx >> 6);
+                    u16 col = 0u;
+                    if (cx != last_cx) {
+                        last_cx = cx;
+                        tp_slot = find_tpage_slot(cx, cy);
+                        tp_ptr = (tp_slot >= 0) ? tpage_lcd_ptr((u32)tp_slot) : NULL;
+                    }
+                    if (tp_ptr != NULL) {
+                        col = tp_ptr[ly_row | (gx & 63u)];
+                    }
                     pal_dst[i] = (col == 0u) ? 0u : (u16)(col | 0x8000u);
                 }
-                tpage_bank_tex((u32)src_tp);
+                vramSetBankA(VRAM_A_TEXTURE);
+                vramSetBankB(VRAM_B_TEXTURE);
+                vramSetBankC(VRAM_C_TEXTURE);
+                vramSetBankD(VRAM_D_TEXTURE);
             } else {
                 for (i = 0; i < ncolors; i++) {
                     pal_dst[i] = (i == 0u) ? 0u : 0xFFFFu;
@@ -432,9 +490,9 @@ static void submit_polygon(const u32 *words, u32 cmd) {
     for (k = 0; k < nverts; k++) {
         u32 cword = (k == 0u || is_gouraud) ? words[idx++] : words[0];
         u32 xy = words[idx++];
-        r[k] = mod_color((u8)(cword & 0xFFu), is_textured && is_raw);
-        g[k] = mod_color((u8)((cword >> 8) & 0xFFu), is_textured && is_raw);
-        b[k] = mod_color((u8)((cword >> 16) & 0xFFu), is_textured && is_raw);
+        r[k] = mod_color((u8)(cword & 0xFFu), is_textured, is_raw);
+        g[k] = mod_color((u8)((cword >> 8) & 0xFFu), is_textured, is_raw);
+        b[k] = mod_color((u8)((cword >> 16) & 0xFFu), is_textured, is_raw);
         sx[k] = sext11(xy);
         sy[k] = sext11(xy >> 16);
         if (is_textured) {
@@ -508,10 +566,11 @@ static void submit_rect(const u32 *words, u32 cmd) {
     u8 u0 = 0, v0 = 0;
     u16 clut = 0;
     u32 idx = 2u;
-    u8 r = mod_color((u8)(cword & 0xFFu), is_textured && is_raw);
-    u8 g = mod_color((u8)((cword >> 8) & 0xFFu), is_textured && is_raw);
-    u8 b = mod_color((u8)((cword >> 16) & 0xFFu), is_textured && is_raw);
+    u8 r = mod_color((u8)(cword & 0xFFu), is_textured, is_raw);
+    u8 g = mod_color((u8)((cword >> 8) & 0xFFu), is_textured, is_raw);
+    u8 b = mod_color((u8)((cword >> 16) & 0xFFu), is_textured, is_raw);
     s16 z;
+    u32 poly_alpha;
 
     if (is_textured) {
         u32 uvw = words[idx++];
@@ -542,6 +601,42 @@ static void submit_rect(const u32 *words, u32 cmd) {
         return;
     }
 
+    poly_alpha = POLY_ALPHA(31);
+    if (is_semi) {
+        if (!is_textured) {
+            u8 abr = (u8)((s_tpage_word >> 5) & 3u);
+            u8 maxc = r;
+            if (g > maxc) maxc = g;
+            if (b > maxc) maxc = b;
+            if (abr == 2u) {
+                u32 a;
+                if (maxc == 0u) {
+                    return;
+                }
+                r = 0;
+                g = 0;
+                b = 0;
+                a = (u32)(maxc >> 3);
+                if (a == 0u) a = 1u;
+                if (a > 31u) a = 31u;
+                poly_alpha = POLY_ALPHA(a);
+            } else if (abr == 1u) {
+                u32 a;
+                if (maxc == 0u) {
+                    return;
+                }
+                a = (u32)(maxc >> 3);
+                if (a == 0u) a = 1u;
+                if (a > 31u) a = 31u;
+                poly_alpha = POLY_ALPHA(a);
+            } else {
+                poly_alpha = POLY_ALPHA(16);
+            }
+        } else {
+            poly_alpha = POLY_ALPHA(16);
+        }
+    }
+
     z = next_poly_z();
     if (is_textured) {
         bind_ps1_texture(s_tpage_word, clut);
@@ -549,7 +644,7 @@ static void submit_rect(const u32 *words, u32 cmd) {
         GFX_TEX_FORMAT = 0;
     }
 
-    glPolyFmt((is_semi ? POLY_ALPHA(16) : POLY_ALPHA(31)) | POLY_CULL_NONE | POLY_ID(2) | POLY_DEPTH_TEST_LESS | POLY_MODULATION);
+    glPolyFmt(poly_alpha | POLY_CULL_NONE | POLY_ID(2) | POLY_DEPTH_TEST_LESS | POLY_MODULATION);
     glBegin(GL_QUADS);
     glColor3b(r, g, b);
     if (is_textured) glTexCoord2t16(inttot16(u0), inttot16(v0));
@@ -579,9 +674,9 @@ static void submit_line_seg(s16 x0, s16 y0, u32 c0, s16 x1, s16 y1, u32 c1, int 
     GFX_TEX_FORMAT = 0;
     glPolyFmt((is_semi ? POLY_ALPHA(16) : POLY_ALPHA(31)) | POLY_CULL_NONE | POLY_ID(3) | POLY_DEPTH_TEST_LESS);
     glBegin(GL_TRIANGLES);
-    glColor3b(mod_color((u8)c0, 0), mod_color((u8)(c0 >> 8), 0), mod_color((u8)(c0 >> 16), 0));
+    glColor3b(mod_color((u8)c0, 0, 0), mod_color((u8)(c0 >> 8), 0, 0), mod_color((u8)(c0 >> 16), 0, 0));
     emit_gx_vtx(x0, y0, z);
-    glColor3b(mod_color((u8)c1, 0), mod_color((u8)(c1 >> 8), 0), mod_color((u8)(c1 >> 16), 0));
+    glColor3b(mod_color((u8)c1, 0, 0), mod_color((u8)(c1 >> 8), 0, 0), mod_color((u8)(c1 >> 16), 0, 0));
     emit_gx_vtx(x1, y1, z);
     emit_gx_vtx(x1, (s16)(y1 + 1), z);
     glEnd();
@@ -595,11 +690,21 @@ static void submit_line_seg(s16 x0, s16 y0, u32 c0, s16 x1, s16 y1, u32 c1, int 
 void nds_console_init(void) {
     if (!s_console_inited) {
         s_console_inited = 1;
-        videoSetModeSub(MODE_0_2D);
+        powerOn(POWER_ALL);
+        lcdMainOnTop();
+        videoSetModeSub(MODE_0_2D | DISPLAY_BG0_ACTIVE);
+        setBrightness(1, 0);
+        setBrightness(2, 0);
+        if ((VRAM_C_CR & 0x87u) == (VRAM_ENABLE | VRAM_C_SUB_BG)) {
+            vramSetBankC(VRAM_C_TEXTURE);
+        }
         vramSetBankH(VRAM_H_SUB_BG);
         consoleInit(NULL, 0, BgType_Text4bpp, BgSize_T_256x256, 0, 1, false, true);
+        BG_PALETTE_SUB[0] = RGB15(1, 2, 5);
+        bgUpdate();
     }
     s_console_active = 1;
+    REG_DISPCNT_SUB |= DISPLAY_BG0_ACTIVE;
 }
 
 int nds_console_is_active(void) {
@@ -759,15 +864,8 @@ u32 gpu_soft_gp0(const u32 *words, u32 count) {
     }
 
     if (s_load_active) {
-        u32 feed = 0;
-        while (i < count && s_load_px_idx < s_load_px_total) {
-            u32 w = words[i++];
-            feed_load_pixel((u16)(w & 0xFFFFu));
-            if (s_load_px_idx < s_load_px_total) {
-                feed_load_pixel((u16)(w >> 16));
-            }
-            feed++;
-        }
+        u32 feed = feed_load_words(&words[i], count - i);
+        i += feed;
         if (s_tap != NULL && feed != 0u) {
             s_tap(GPU_SOFT_TAP_GP0_DATA, words, feed, s_tap_user);
         }
@@ -834,8 +932,8 @@ u32 gpu_soft_gp0(const u32 *words, u32 count) {
             } else if (op == 0xE3u) {
                 s_clip_x0 = (s16)(w0 & 0x3FFu);
                 s_clip_y0 = (s16)((w0 >> 10) & 0x3FFu);
-                s_fb_x = (s_clip_x0 >= 320) ? 320 : 0;
-                s_fb_y = (s_clip_y0 >= 240) ? 240 : 0;
+                s_fb_x = s_clip_x0;
+                s_fb_y = s_clip_y0;
             } else if (op == 0xE4u) {
                 s_clip_x1 = (s16)(w0 & 0x3FFu);
                 s_clip_y1 = (s16)((w0 >> 10) & 0x3FFu);
@@ -933,6 +1031,8 @@ u32 gpu_soft_gp0(const u32 *words, u32 count) {
             s_load_y = (u16)((words[i + 1u] >> 16) & 0x1FFu);
             s_load_w = (u16)(((words[i + 2u] - 1u) & 0x3FFu) + 1u);
             s_load_h = (u16)((((words[i + 2u] >> 16) - 1u) & 0x1FFu) + 1u);
+            s_load_cur_x = 0u;
+            s_load_cur_y = 0u;
             s_load_px_idx = 0u;
             s_load_px_total = (u32)s_load_w * (u32)s_load_h;
             invalidate_cluts_overlapping(s_load_x, s_load_y, s_load_w, s_load_h);
@@ -947,15 +1047,8 @@ u32 gpu_soft_gp0(const u32 *words, u32 count) {
 
             if (s_load_active && i < count) {
                 const u32 *dstart = &words[i];
-                u32 feed = 0;
-                while (i < count && s_load_px_idx < s_load_px_total) {
-                    u32 dw = words[i++];
-                    feed_load_pixel((u16)(dw & 0xFFFFu));
-                    if (s_load_px_idx < s_load_px_total) {
-                        feed_load_pixel((u16)(dw >> 16));
-                    }
-                    feed++;
-                }
+                u32 feed = feed_load_words(dstart, count - i);
+                i += feed;
                 if (s_tap && feed != 0u) s_tap(GPU_SOFT_TAP_GP0_DATA, dstart, feed, s_tap_user);
                 if (s_load_px_idx >= s_load_px_total) {
                     s_load_active = 0;
@@ -1126,8 +1219,8 @@ void nds_gpu_draw_test_scene(u32 frame_idx) {
     POLY_F4 *floor_q = (POLY_F4 *)ps1_to_host(0x801F0C00u);
     DRAWENV env;
     s32 a = (s32)((frame_idx * 42u) & 4095u);
-    s32 c = rcos(a);
-    s32 s = rsin(a);
+    s32 c = cosLerp((s16)(a << 3));
+    s32 s = sinLerp((s16)(a << 3));
     int i;
 
     memset(&env, 0, sizeof(env));
@@ -1142,7 +1235,7 @@ void nds_gpu_draw_test_scene(u32 frame_idx) {
 
     /* Perspective floor quad (OT backmost) */
     setPolyF4(floor_q);
-    setRGB0(floor_q, 24, 56, 96);
+    setRGB0(floor_q, 48, 112, 192);
     setXY4(floor_q, 60, 155, 260, 155, 16, 224, 304, 224);
     addPrim(&ot[14], floor_q);
 
@@ -1154,12 +1247,13 @@ void nds_gpu_draw_test_scene(u32 frame_idx) {
         s32 x2 = 160 + (((i == 0 ? 0 : i == 1 ? -48 : i == 2 ? 0 : 48) * c -
                          (i == 0 ? 26 : i == 1 ? 0 : i == 2 ? -26 : 0) * s) >> 12);
         u8 shade = (u8)(64 + ((i * 36) & 63));
+        u16 g1 = ((u16)shade + 32u) * 2u;
 
         setPolyG3(f);
         setSemiTrans(f, 0);
-        setRGB0(f, 96, 127, 127);
-        setRGB1(f, shade, (u8)(shade + 32), 127);
-        setRGB2(f, 20, 48, 120);
+        setRGB0(f, 192, 255, 255);
+        setRGB1(f, (u8)(shade * 2u), (u8)(g1 > 255u ? 255u : g1), 255);
+        setRGB2(f, 40, 96, 240);
         setXY3(f, 160, (i < 2) ? 46 : 168, (s16)x1, 108, (s16)x2, 108);
         addPrim(&ot[6 - i], f);
     }
@@ -1167,9 +1261,9 @@ void nds_gpu_draw_test_scene(u32 frame_idx) {
     /* HUD accent bar (OT frontmost) */
     setPolyF4(bg);
     setSemiTrans(bg, 1);
-    setRGB0(bg, 20, 80, 127);
+    setRGB0(bg, 40, 160, 255);
     setXY4(bg, 16, 16, 304, 16, 16, 32, 304, 32);
     addPrim(&ot[1], bg);
 
-    DrawOTag(ot);
+    DrawOTag(&ot[15]);
 }

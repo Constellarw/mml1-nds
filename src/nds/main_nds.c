@@ -29,14 +29,47 @@ extern const Ps1FnTable pc_r4_main;
 extern void Game_run_frame_loop(void);
 
 static void on_game_vblank(u32 vblank) {
+    static u32 s_vb_count = 0;
+    static int s_prev_sel_b = 0;
+    int sel_b;
     (void)vblank;
     nds_pad_poll();
+    sel_b = (keysHeld() & (KEY_SELECT | KEY_B)) == (KEY_SELECT | KEY_B);
+    if (sel_b && !s_prev_sel_b) {
+        nds_console_set_active(!nds_console_is_active());
+    }
+    s_prev_sel_b = sel_b;
+
     if (nds_gpu_frame_dirty()) {
         nds_gpu_end_frame();
         swiWaitForVBlank();
         nds_gpu_begin_frame();
     } else {
         swiWaitForVBlank();
+    }
+
+    if ((s_vb_count++ % 30u) == 0u && nds_console_is_active()) {
+        NdsGpuStats gs;
+        GpuSoftStats ss;
+        u32 hp_f = 0;
+        const Mml1OvlDesc *stg = nds_ovl_active(MML1_OVL_STAGE);
+        const Mml1OvlDesc *shl = nds_ovl_active(MML1_OVL_SHL);
+        const Mml1OvlDesc *sup = nds_ovl_active(MML1_OVL_SUPPORT);
+
+        nds_gpu_get_stats(&gs);
+        gpu_soft_stats(&ss);
+        nds_get_ram_stats(NULL, NULL, NULL, NULL, NULL, &hp_f);
+        printf("\x1b[4;0HVB:%-6u FR:%-5u\nPoly:%-4u Tex:%-4u\nGP0:%-7u Heap:%uK \nOVL:%-6s/%-6s/%-7s\nSELECT+B=LCD Touch=L2/R2\n",
+               (unsigned)s_vb_count,
+               (unsigned)gs.frame_count,
+               (unsigned)gs.poly_submitted,
+               (unsigned)gs.tex_uploads,
+               (unsigned)ss.commands,
+               (unsigned)(hp_f / 1024u),
+               stg ? stg->id : "--",
+               shl ? shl->id : "--",
+               sup ? sup->id : "--");
+        fflush(stdout);
     }
 }
 
@@ -186,9 +219,12 @@ static int try_boot_game(char *err, size_t err_size) {
     }
     bss_start = ps1_from_host(pc_main_bss_start);
     bss_end = ps1_from_host(pc_main_bss_end);
+    nocashMessage("MML1: loading ROCK_NEO.EXE");
     if (pc_exe_boot_load("ROCK_NEO.EXE", US_EXE_SHA1, bss_start, bss_end, &exe, err, err_size) != 0) {
+        nocashMessage("MML1: ROCK_NEO.EXE load failed");
         return -1;
     }
+    nocashMessage("MML1: ROCK_NEO.EXE loaded");
     pc_clock_set_vblank_observer(on_game_vblank);
     pc_hooks_set_pads_update(nds_pad_poll);
 
@@ -196,7 +232,9 @@ static int try_boot_game(char *err, size_t err_size) {
     consoleClear();
     printf("MML1-NDS booting %s...\nSrc: %s\nBSS: 0x%08X + 0x%X\n",
             "ROCK_NEO.EXE", nds_cd_source_path(), (unsigned)exe.bss.addr, (unsigned)exe.bss.size);
+    fflush(stdout);
 
+    nocashMessage("MML1: entering Game_run_frame_loop");
     Game_run_frame_loop();
     return 0;
 }
@@ -275,7 +313,7 @@ static void run_diagnostic_menu(int storage_flags, const char *boot_msg) {
             gpu_soft_stats(&ss);
             nds_get_ram_stats(&ar_s, &ar_e, &hp_s, &hp_e, &hp_u, &hp_f);
 
-            printf("\x1b[0;0H\x1b[2J");
+            consoleClear();
             printf("== MML1-NDS (NTR 4MB Flashcard)==\n");
             printf("FAT:%s NitroFS:%s\n",
                     (storage_flags & 1) ? "OK" : "NO",
@@ -295,6 +333,7 @@ static void run_diagnostic_menu(int storage_flags, const char *boot_msg) {
                     nds_pad_r2_held() ? "R2" : "--");
             printf("B=Toggle LCD  A=Run  START=Boot\n\n");
             printf("Result:\n%s\n", status);
+            fflush(stdout);
             needs_redraw = 0;
         }
         frame++;
@@ -309,12 +348,13 @@ int main(int argc, char **argv) {
     (void)argc;
     (void)argv;
 
+    nocashMessage("MML1: main start");
     /* Clear NOLOAD .ps1arena manually since crt0 only clears .bss */
     memset(g_arena, 0, (size_t)(g_arena_end - g_arena));
 
     nds_keep_dsl_exports();
-    nds_console_init();
     nds_gpu_init();
+    nds_console_init();
     storage_flags = nds_cd_init_storage();
     nds_ovl_init();
     nds_pad_init();

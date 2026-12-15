@@ -39,7 +39,9 @@ void ps1_fatal(const char *fmt, ...) {
 
     pc_runtime_signal_finalize();
     nds_console_init();
+    nocashMessage(msg);
     printf("\n\x1b[31m[MML1-NDS FATAL]\x1b[39m\n%s\n\nSystem halted. Power off DS.\n", msg);
+    fflush(stdout);
 
     for (;;) {
         swiWaitForVBlank();
