@@ -47,6 +47,9 @@ DTCM_BSS static uint32_t flag;
 DTCM_BSS static unsigned sf_shift;
 DTCM_BSS static unsigned lm_bit;
 DTCM_BSS static uint32_t rtpt_count;
+/* telemetry: GTE commands by opcode and register transfers since boot */
+DTCM_BSS uint32_t nds_gte_ops[64];
+DTCM_BSS uint32_t nds_gte_xfers;
 
 /* Compact Z-depth hint hash table (128 slots = 1024 bytes in DTCM) recording recent
  * GTE projected (sx, sy) -> sz3 values for hardware 3D depth precision in gpu_nds.c. */
@@ -210,6 +213,7 @@ void pc_gte_reset(void) {
 }
 
 uint32_t pc_gte_mfc2(uint32_t n) {
+    nds_gte_xfers++;
     switch (n & 31u) {
     case R_SXYP: return DATA[R_SXY2];
     case R_IRGB:
@@ -219,6 +223,7 @@ uint32_t pc_gte_mfc2(uint32_t n) {
 }
 
 void pc_gte_mtc2(uint32_t n, uint32_t v) {
+    nds_gte_xfers++;
     n &= 31u;
     switch (n) {
     case R_VZ0: case R_VZ1: case R_VZ2:
@@ -270,6 +275,7 @@ void pc_gte_ctc2(uint32_t n, uint32_t v) {
 }
 
 void pc_gte_lwc2(uint32_t n, const void *addr) {
+    nds_gte_xfers++;
     if (((uintptr_t)addr & 3u) == 0u) {
         pc_gte_mtc2(n, *(const uint32_t *)addr);
         return;
@@ -290,6 +296,7 @@ void pc_gte_lwc2(uint32_t n, const void *addr) {
 }
 
 void pc_gte_swc2(uint32_t n, void *addr) {
+    nds_gte_xfers++;
     uint32_t v = pc_gte_mfc2(n);
     if (((uintptr_t)addr & 3u) == 0u) {
         *(uint32_t *)addr = v;
@@ -609,9 +616,12 @@ PcGteCmd pc_gte_decode(uint32_t word) {
 
 uint32_t pc_gte_rtpt_count(void) { return rtpt_count; }
 
+
+
 ITCM_CODE void pc_gte_cmd(uint32_t word) {
     PcGteCmd c = pc_gte_decode(word);
     int64_t scratch[3];
+    nds_gte_ops[c.op]++;
     switch (c.op) {
     case 0x01: case 0x06: case 0x0C: case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x16: case 0x1B:
     case 0x1C: case 0x1E: case 0x20: case 0x28: case 0x29: case 0x2A: case 0x2D: case 0x2E: case 0x30: case 0x3D:
@@ -649,3 +659,8 @@ ITCM_CODE void pc_gte_cmd(uint32_t word) {
     }
     CTRL[C_FLAG] = flag_canonical(flag);
 }
+
+/* out-of-line entry points for the game's inline transfers (src/nds/include/nds_game_prelude.h) */
+uint32_t nds_gte_mfc2_slow(uint32_t n) { return pc_gte_mfc2(n); }
+void nds_gte_mtc2_slow(uint32_t n, uint32_t v) { pc_gte_mtc2(n, v); }
+void nds_gte_ctc2_slow(uint32_t n, uint32_t v) { pc_gte_ctc2(n, v); }

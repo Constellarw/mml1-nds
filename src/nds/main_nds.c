@@ -45,6 +45,9 @@ static u32 real_vblanks(void) {
 
 static u32 s_logic_ticks;
 static u32 s_fps10, s_lps10, s_spd;
+static u32 s_rtps_f, s_mvm_f, s_ncl_f, s_xfer_f, s_cmd_f; /* per presented frame, last window */
+extern uint32_t nds_gte_ops[64];
+extern uint32_t nds_gte_xfers;
 
 /* the game's Pads_update runs once per pass of Game_run_frame_loop: count logic ticks there */
 static void on_pads_update(void) {
@@ -82,7 +85,7 @@ static void on_game_vblank(u32 vblank) {
 
     {
         /* live rates over windows of >= 1 s of real time: presented frames, game logic ticks, virtual clock speed */
-        static u32 w_rv, w_fr, w_lt, w_vb;
+        static u32 w_rv, w_fr, w_lt, w_vb, w_rt, w_mv, w_nc, w_xf, w_cm;
         u32 rv = real_vblanks();
         if (rv - w_rv >= 60u) {
             NdsGpuStats g;
@@ -91,6 +94,17 @@ static void on_game_vblank(u32 vblank) {
             s_fps10 = (g.frame_count - w_fr) * 598u / d;
             s_lps10 = (s_logic_ticks - w_lt) * 598u / d;
             s_spd = (s_virt_vb - w_vb) * 100u / d;
+            {
+                u32 fr = g.frame_count - w_fr, rt = nds_gte_ops[0x01] + 3u * nds_gte_ops[0x30], cm = 0;
+                for (int k = 0; k < 64; k++) cm += nds_gte_ops[k];
+                if (fr == 0) fr = 1;
+                s_rtps_f = (rt - w_rt) / fr;
+                s_mvm_f = (nds_gte_ops[0x12] - w_mv) / fr;
+                s_ncl_f = (nds_gte_ops[0x06] - w_nc) / fr;
+                s_xfer_f = (nds_gte_xfers - w_xf) / fr;
+                s_cmd_f = (cm - w_cm) / fr;
+                w_rt = rt; w_mv = nds_gte_ops[0x12]; w_nc = nds_gte_ops[0x06]; w_xf = nds_gte_xfers; w_cm = cm;
+            }
             w_rv = rv;
             w_fr = g.frame_count;
             w_lt = s_logic_ticks;
@@ -128,6 +142,8 @@ static void on_game_vblank(u32 vblank) {
                (unsigned)ts.tiles_alloc, (unsigned)ts.tiles_failed, (unsigned)ts.frame_slots_used,
                (unsigned)ts.frame_tex_overflow, (unsigned)ts.frame_pal_overflow, (unsigned)ts.swap_waits,
                (unsigned)snd_k, (unsigned)snd_f, (unsigned)snd_v);
+        printf("G/f V:%-5u C:%-5u X:%-6u\nM:%-4u N:%-4u\n",
+               (unsigned)s_rtps_f, (unsigned)s_cmd_f, (unsigned)s_xfer_f, (unsigned)s_mvm_f, (unsigned)s_ncl_f);
         fflush(stdout);
     }
 }
