@@ -109,3 +109,11 @@ Screens at 300 s match the old build. NATIVE_MAP=0 builds the old path.
 - Memory: HUD heap in the forest after the same save load is 165K vs 185K on the old build
   (-20K). Applied to the 45K SUPPORT-screen figure this is ~25K, under the 40K budget; must be
   won back (smaller snapshot ring, -Os for cold game code) before the release zip is rebuilt.
+
+### Heap win back (2026-12-16)
+- Cold game code of the main executable (everything outside ARM_HOT_OBJS) is built with -Os
+  (GAME_OS=1, default): arm9 text 480316 -> 450916 bytes (-29 KB), data -3.7 KB. Matrix ring
+  64 -> 32 entries (-1.8 KB bss).
+- HUD heap in the forest after the save load: 201K (old 6c827d9 build 185K, previous native
+  build 165K), so +16K over the old build.
+- fps: corridor 14.08 / 4.19 vb/f (was 14.28), forest 11.66 / 5.04 (was 11.44).

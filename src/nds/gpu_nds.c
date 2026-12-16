@@ -270,7 +270,7 @@ static int quad_convex(const s16 *x, const s16 *y) {
  * of its place in the walk (next_poly_z), like every other primitive. Everything is scaled by 256 for precision. */
 typedef struct { uint32_t data[32]; uint32_t ctrl[32]; } NdsGteRegsN;
 extern NdsGteRegsN pc_gte;
-#define NMTX_RING 64u
+#define NMTX_RING 32u
 static s32 s_nmtx[NMTX_RING][14];   /* RT (9, 4.12), TR (3), H, OFX | OFY << 16 */
 static u32 s_nmtx_last = 0xFFFFFFFFu;
 static u32 s_nmtx_pending;           /* ring entries taken since the last OT walk */

@@ -85,6 +85,11 @@ ARM_HOT_OBJS := $(BUILD)/obj/src/nds/gte_nds.o $(BUILD)/obj/src/nds/gpu_nds.o $(
 	$(BUILD)/obj/upstream/mml1/src/pc/psyq/libgpu.o $(BUILD)/obj/src/nds/ps1ram_nds.o \
 	$(BUILD)/obj/upstream/mml1/src/main/game_800203A8.o
 $(ARM_HOT_OBJS): NDS_MODE_CFLAGS := -marm
+# Cold game code (main executable, Thumb) built for size: frees heap on the 4 MB DS.
+GAME_OS ?= 1
+ifeq ($(GAME_OS),1)
+$(filter-out $(ARM_HOT_OBJS),$(MAIN_OBJS)): NDS_MODE_CFLAGS := -Os
+endif
 INLINE_PS1PTR ?= 0
 NATIVE_MAP ?= 1
 # game sources: small fixed-size memcpy as word copies (src/nds/include/nds_game_prelude.h)
