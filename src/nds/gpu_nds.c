@@ -166,6 +166,7 @@ void nds_gx_pal_format(u32 v) { GFX_PAL_FORMAT = v; }
 #ifdef MML1_DEBUG_HUD
 u32 g_gx_prams, g_gx_vrams, g_gx_rdl, g_gx_underflows, g_gx_overflows;
 #endif
+void ntex_set_prio(int prio);
 #ifndef NDS_SPRITE_AA
 #define NDS_SPRITE_AA 1
 #endif
@@ -782,8 +783,12 @@ static void submit_rect(const u32 *words, u32 cmd) {
         u32 um = (u32)u0 + (u32)w - 1u;
         u32 vm = (u32)v0 + (u32)h - 1u;
         int voff = 0, semi = 1;
-        if (!ntex_bind(s_tpage_word, clut, (u8)(um > 255u ? 255u : um), v0, (u8)(vm > 255u ? 255u : vm),
-                       is_semi && ((s_tpage_word >> 5) & 1u) != 0u, s_env.e[1], &voff, &semi)) {
+        int ok;
+        ntex_set_prio(1);
+        ok = ntex_bind(s_tpage_word, clut, (u8)(um > 255u ? 255u : um), v0, (u8)(vm > 255u ? 255u : vm),
+                       is_semi && ((s_tpage_word >> 5) & 1u) != 0u, s_env.e[1], &voff, &semi);
+        ntex_set_prio(0);
+        if (!ok) {
             s_nds_stats.poly_dropped_limit++;
             return;
         }

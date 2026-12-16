@@ -671,13 +671,34 @@ static void upload_page(int half, u32 slot, u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u1
     s_st.tex_upload_bytes += bytes;
 }
 
+#ifndef NDS_TEX_RESERVE
+#define NDS_TEX_RESERVE 1
+#endif
 static u32 clut_gen(u16 clut, u32 ncolors);
 static u32 s_last_over_frame = 0x80000000u;   /* last frame the pool ran out: consolidation only runs under pressure */
 
 /* take the oldest group of units no polygon of this frame uses and make it a new entry; 0xFFFFFFFF when none is free */
+/* Under pressure (a real drop in the last 120 frames) the last TEX_RESERVE units of a frame are kept for 2D sprites:
+ * the HUD and dialogue glyphs come late in the ordering table and used to be what found no slot. Cold, out of ITCM. */
+#define TEX_RESERVE 6u
+static int s_tex_prio;
+void ntex_set_prio(int prio) { s_tex_prio = prio; }
+static __attribute__((noinline)) int reserve_blocks(u32 units) {
+    const TexSlot *ts = s_ts[s_back];
+    u32 i, freeu = 0;
+    for (i = 0; i < SLOTS_PER_HALF; i++) {
+        if (!ts[i].valid || ts[ts[i].owner].frame != s_frame) freeu++;
+    }
+    return freeu < units + TEX_RESERVE;
+}
+
 static u32 alloc_units(u32 units, u8 cx, u8 cy, u8 tp, u8 nw, u8 vh, u16 clut, u32 gen) {
     TexSlot *ts = s_ts[s_back];
     u32 i, best = 0xFFFFFFFFu, best_age = 0xFFFFFFFFu;
+    if (NDS_TEX_RESERVE && !s_tex_prio && s_frame - s_last_over_frame < 120u && reserve_blocks(units)) {
+        s_frame_tex_overflow++;
+        return best;
+    }
     /* free group of aligned units not used by this frame, oldest first */
     for (i = 0; i + units <= SLOTS_PER_HALF; i++) {
         u32 k, age = 0;
