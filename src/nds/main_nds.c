@@ -365,6 +365,10 @@ static void nds_autopilot_init(void) {
 }
 #endif
 
+#ifndef MML1_DEBUG_HUD
+#define MML1_DEBUG_HUD 0
+#endif
+
 static int try_boot_game(char *err, size_t err_size) {
     PcExeLoad exe;
     u32 bss_start, bss_end;
@@ -397,6 +401,10 @@ static int try_boot_game(char *err, size_t err_size) {
     printf("MML1-NDS booting %s...\nSrc: %s\nBSS: 0x%08X + 0x%X\n",
             "ROCK_NEO.EXE", nds_cd_source_path(), (unsigned)exe.bss.addr, (unsigned)exe.bss.size);
     fflush(stdout);
+#if !MML1_DEBUG_HUD
+    /* release builds keep the bottom screen dark; SELECT+B shows the statistics */
+    nds_console_set_active(0);
+#endif
 
     nocashMessage("MML1: entering Game_run_frame_loop");
     Game_run_frame_loop();
@@ -515,6 +523,7 @@ int main(int argc, char **argv) {
         setCpuClock(true);  /* DSi / 3DS: ARM9 at 134 MHz */
     }
 
+    defaultExceptionHandler(); /* a crash shows its registers instead of freezing silently */
     nocashMessage("MML1: main start");
     /* Clear NOLOAD .ps1arena manually since crt0 only clears .bss */
     memset(g_arena, 0, (size_t)(g_arena_end - g_arena));

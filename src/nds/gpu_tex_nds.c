@@ -104,9 +104,48 @@ static inline int in_fb(u32 x, u32 y) {
     return 0;
 }
 
+/* VRAM banks E (64 KiB) and I (16 KiB) in LCD mode are otherwise unused: the first 40 shadow tiles live there, so the
+ * PS1 VRAM shadow costs that much less main RAM (16/32-bit accesses only, as everything here does). */
+#define VTILE_E_BASE 0x06880000u
+#define VTILE_I_BASE 0x068A0000u
+#define VTILES_E 32u
+#define VTILES 40u
+static u8 s_vtile_used[VTILES];
+
+static int is_vtile(const u16 *t) {
+    uintptr_t a = (uintptr_t)t;
+    return (a >= VTILE_E_BASE && a < VTILE_E_BASE + VTILES_E * TILE_HW * 2u) ||
+           (a >= VTILE_I_BASE && a < VTILE_I_BASE + (VTILES - VTILES_E) * TILE_HW * 2u);
+}
+
+#ifndef NDS_VTILES
+#define NDS_VTILES 1
+#endif
+
+static u16 *vtile_alloc(void) {
+    u32 i;
+    if (!NDS_VTILES) return NULL;
+    for (i = 0; i < VTILES; i++) {
+        if (!s_vtile_used[i]) {
+            s_vtile_used[i] = 1;
+            return (u16 *)(i < VTILES_E ? VTILE_E_BASE + i * TILE_HW * 2u
+                                        : VTILE_I_BASE + (i - VTILES_E) * TILE_HW * 2u);
+        }
+    }
+    return NULL;
+}
+
 static u16 *tile_alloc(u32 ti) {
     u16 *t = s_tile[ti];
     if (t == NULL) {
+        t = vtile_alloc();
+        if (t != NULL) {
+            u32 *w = (u32 *)t, k;
+            for (k = 0; k < TILE_HW / 2u; k++) w[k] = 0;
+            s_tile[ti] = t;
+            s_st.tiles_alloc++;
+            return t;
+        }
         t = (u16 *)malloc(TILE_HW * 2u);
         if (t == NULL) {
             s_st.tiles_failed++;
@@ -310,10 +349,11 @@ void ntex_init(void) {
     irqEnable(IRQ_VBLANK);
     for (i = 0; i < TILES_X * TILES_Y; i++) {
         if (s_tile[i] != NULL) {
-            free(s_tile[i]);
+            if (!is_vtile(s_tile[i])) free(s_tile[i]);
             s_tile[i] = NULL;
         }
     }
+    memset(s_vtile_used, 0, sizeof(s_vtile_used));
     memset(&s_st, 0, sizeof(s_st));
     map_half_lcd(0);
     map_half_lcd(1);
@@ -321,7 +361,8 @@ void ntex_init(void) {
     memset((void *)LCD_PAL_BASE, 0, 2u * PAL_HALF_BYTES);
     map_half_tex(0);
     map_half_tex(1);
-    vramSetBankE(VRAM_E_LCD); /* unused by the renderer now */
+    vramSetBankE(VRAM_E_LCD); /* shadow tiles (tile_alloc) */
+    vramSetBankI(VRAM_I_LCD);
     s_back = 0;
     s_back_lcd = 0;
     s_swap_pending = 0;
