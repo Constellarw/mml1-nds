@@ -268,3 +268,17 @@ Screens at 300 s match the old build. NATIVE_MAP=0 builds the old path.
   not found yet: not the GX HUD reads (NDS_GX_HUD=0 build sO: corridor 15.97). Next suspects: 5eacb5a (ntex_set_prio per rect), 59ed727.
 - Clips: /workspace/prints/mml1_busy_room.mp4 (30 s, enemies room, audio) and mml1_dialogue_room.mp4 (30 s, dialogue box),
   recorded real time with audio from build sJ (debug HUD, autopilot, before the skip).
+
+## Corridor baseline regression bisect (2026-12-16 18:45, corridor ctl.press 60-340 s, debug HUD + autopilot, skip off)
+
+- Commits rebuilt in /workspace/mml1-bis: b274bd5 17.89 fps, d0caf73 15.91, 0782f7e 15.95; HEAD with NDS_SPRITE_AA=0 18.02.
+  The sprite AA second pass (d0caf73) costs the 2 fps; CPU per frame 3.33 -> 3.80 vblanks; polygons per frame +1 only.
+- What does not explain it: code layout (pass out of line 15.96; native face aligned to 2 KB 15.76, its control 17.78), the GX HUD
+  reads (15.97). An early return in the pass gives 18.02 (same as AA off), but the count-only variant (no GX writes, the poly
+  counter that sets the 2D depth step still advanced) gives 15.94, and the full pass without the counter gives 15.94. So either
+  change to what is drawn (one extra translucent depth-equal quad, or every later 2D polygon one depth step further) costs it.
+  Not understood yet; next: check which sprite triggers it in the corridor (HUD gauge?) and whether the early-flush mode drops.
+- Forest is not affected by the pass (AA off 15.01 vs on 14.93); the forest gap to sEF (15.70) is still open.
+- XA prefill: lead 7400 gives underruns 10 -> 8 but leaves 280 samples of ring headroom (bursts would drop audio); ring 16384 +
+  lead 12000 gives 10. The 23-25 s underruns fall in the load after the title (black screen), where the game does not wait on
+  vblanks, so the clock delivers no sectors; a bigger lead does not cover it.
