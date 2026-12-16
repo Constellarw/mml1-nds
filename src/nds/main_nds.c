@@ -142,6 +142,7 @@ static void on_game_vblank(u32 vblank) {
                     pn++;
                 }
                 if (!pdone && rv >= 20400u) {
+                    { extern void nds_spu_klog_dump(const char *); nds_spu_klog_dump("fat:/mml1/kon.txt"); }
                     FILE *pf = fopen("fat:/mml1/perf.txt", "w");
                     pdone = 1;
                     if (pf) {

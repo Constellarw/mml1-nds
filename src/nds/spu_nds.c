@@ -40,12 +40,28 @@
 static u8 *s_page[PAGE_COUNT];
 static u32 s_page_bytes, s_page_failed;
 static u32 s_page_stamp[PAGE_COUNT], s_stamp;
+
+/* DS sound RAM swap. The VABs a stage loads add up to ~480 KiB, but only DS_SPU_BUDGET of it fits in RAM. Pages evicted
+ * past the budget are written to a swap file on the SD card and read back when a voice keys on (never from the tick,
+ * which runs in an interrupt). Evicting is least recently used, so the SFX that keep playing stay resident. */
+#define SWAP_PATH "fat:/mml1/spu.swp"
+#define PREFETCH_PAGES 12u
+static FILE *s_swap;
+static u8 s_swap_tried;
+static u16 s_slot[PAGE_COUNT];                  /* swap file slot of a page, 0xFFFF none yet */
+static u8 s_inswap[PAGE_COUNT];                 /* the swap file holds the current contents of an absent page */
+static u8 s_dirty[PAGE_COUNT];                  /* a resident page differs from its swap copy */
+static u16 s_nslots;
+#ifdef MML1_DEBUG_HUD
+u32 g_spu_swapout, g_spu_swapin, g_spu_swapfail;
+#endif
 static u32 s_xa_frames;
 
 typedef struct {
     PcSpuVoice reg;
     u8 keyed;           /* key on and not finished */
     s8 ch;              /* DS channel, -1 none */
+    u16 pin_lo, pin_hi; /* sound RAM pages of the sample this voice plays: not evicted while keyed */
     u8 ended;           /* decoder passed a Loop End without Repeat: rest is silence */
     u8 reverb;
     int phase;
@@ -85,31 +101,87 @@ u32 g_xa_starves;   /* debug: CD audio underruns (silence padded) */
 
 /* DS budget exhausted: take the page written longest ago that no keyed voice is playing from. Newer data is what the
  * current stage loaded, so it wins over banks from earlier scenes. */
-static u8 *page_steal(u32 p) {
+#ifdef MML1_DEBUG_HUD
+typedef struct { u32 tick, start; u16 pitch, vl, vr; u8 voice, present, nz, ch; } KonLog;
+static KonLog s_kl[3000];
+static struct { u32 tick; u16 req, victim; } s_st[800];
+static u32 s_st_n;
+static u32 s_kl_n, s_ticks;
+u32 g_spu_steals, g_spu_konnopage;
+#endif
+static int swap_open(void) {
+    if (!s_swap_tried) {
+        s_swap_tried = 1;
+        for (u32 q = 0; q < PAGE_COUNT; q++) s_slot[q] = 0xFFFFu;
+        s_swap = fopen(SWAP_PATH, "w+b");
+        if (s_swap) setvbuf(s_swap, NULL, _IONBF, 0);
+    }
+    return s_swap != NULL;
+}
+
+static int swap_write(u32 p, const u8 *buf) {
+    if (!swap_open()) return 0;
+    if (s_slot[p] == 0xFFFFu) s_slot[p] = s_nslots++;
+    if (fseek(s_swap, (long)s_slot[p] * (long)PAGE_SIZE, SEEK_SET) != 0) return 0;
+    return fwrite(buf, 1, PAGE_SIZE, s_swap) == PAGE_SIZE;
+}
+
+static int swap_read(u32 p, u32 off, u8 *dst, u32 n) {
+    if (!s_swap || s_slot[p] == 0xFFFFu) return 0;
+    if (fseek(s_swap, (long)s_slot[p] * (long)PAGE_SIZE + (long)off, SEEK_SET) != 0) return 0;
+    return fread(dst, 1, n, s_swap) == n;
+}
+
+/* DS budget exhausted: detach the least recently used page that no keyed voice plays from (a stage's own data was written
+ * after the earlier scenes' banks, and key-ons refresh what is being played). The caller writes it out and reuses it. */
+static u8 *page_victim(u32 p, u32 *vq) {
     u32 best = PAGE_COUNT, age = 0;
+    int ime = enterCriticalSection();
     for (u32 q = 0; q < PAGE_COUNT; q++) {
         if (s_page[q] == NULL || q == p) continue;
-        if (s_stamp - s_page_stamp[q] < age) continue;
+        if (best != PAGE_COUNT && s_stamp - s_page_stamp[q] <= age) continue;
         int busy = 0;
         for (int i = 0; i < PC_SPU_VOICES && !busy; i++) {
-            busy = s_v[i].keyed && ((s_v[i].cur >> PAGE_SHIFT) == q || (s_v[i].repeat >> PAGE_SHIFT) == q);
+            busy = s_v[i].keyed && ((s_v[i].cur >> PAGE_SHIFT) == q || (s_v[i].repeat >> PAGE_SHIFT) == q ||
+                                    (q >= s_v[i].pin_lo && q <= s_v[i].pin_hi));
         }
         if (busy) continue;
         age = s_stamp - s_page_stamp[q];
         best = q;
     }
-    if (best == PAGE_COUNT) return NULL;
-    s_page[p] = s_page[best];
-    s_page[best] = NULL;
-    memset(s_page[p], 0, PAGE_SIZE);
-    return s_page[p];
+    u8 *pg = NULL;
+    if (best != PAGE_COUNT) {
+        pg = s_page[best];
+        s_page[best] = NULL;
+    }
+    leaveCriticalSection(ime);
+    *vq = best;
+    return pg;
+}
+
+static u8 *page_steal(u32 p) {
+    u32 best;
+    u8 *pg = page_victim(p, &best);
+    if (pg == NULL) return NULL;
+#ifdef MML1_DEBUG_HUD
+    g_spu_steals++;
+    if (s_st_n < 800u) { s_st[s_st_n].tick = s_ticks; s_st[s_st_n].req = (u16)p; s_st[s_st_n].victim = (u16)best; s_st_n++; }
+#endif
+    if (s_dirty[best]) {
+        s_inswap[best] = swap_write(best, pg) ? 1 : 0;
+#ifdef MML1_DEBUG_HUD
+        if (s_inswap[best]) g_spu_swapout++; else g_spu_swapfail++;
+#endif
+    }
+    s_dirty[best] = 0;
+    memset(pg, 0, PAGE_SIZE);
+    s_page[p] = pg;
+    return pg;
 }
 
 static u8 *page_get(u32 p, int alloc) {
     if (s_page[p] == NULL && alloc && !isDSiMode() && s_page_bytes + PAGE_SIZE > DS_SPU_BUDGET) {
-        int ime = enterCriticalSection();
         u8 *pg = page_steal(p);
-        leaveCriticalSection(ime);
         if (pg == NULL) s_page_failed++;
         return pg;
     }
@@ -131,6 +203,28 @@ static u8 *page_get(u32 p, int alloc) {
     return s_page[p];
 }
 
+/* make an absent page resident from the swap file (main thread only: file I/O). 1 when it is resident afterwards. */
+static int page_fault_in(u32 p) {
+    u8 *pg;
+    if (s_page[p]) return 1;
+    if (!s_inswap[p]) return 0;
+    pg = page_get(p, 1);
+    if (pg == NULL) {
+        s_inswap[p] = 0;
+        return 0;
+    }
+    if (!swap_read(p, 0, pg, PAGE_SIZE)) {
+        memset(pg, 0, PAGE_SIZE);
+        s_inswap[p] = 0;
+    }
+#ifdef MML1_DEBUG_HUD
+    else g_spu_swapin++;
+#endif
+    s_dirty[p] = 0;
+    s_page_stamp[p] = ++s_stamp;
+    return 1;
+}
+
 int pc_spu_write(u32 addr, const void *src, u32 n) {
     const u8 *s = (const u8 *)src;
     if (addr >= PC_SPU_RAM_SIZE || n > PC_SPU_RAM_SIZE - addr || (n != 0 && src == NULL)) {
@@ -142,12 +236,17 @@ int pc_spu_write(u32 addr, const void *src, u32 n) {
         u8 *pg;
         if (k > n) k = n;
         pg = s_page[p];
+        if (pg == NULL && s_inswap[p]) {
+            if (k == PAGE_SIZE) s_inswap[p] = 0;           /* the whole page is replaced */
+            else if (page_fault_in(p)) pg = s_page[p];
+        }
         if (pg == NULL) {
             for (i = 0; i < k && s[i] == 0; i++) {
             }
             if (i < k) pg = page_get(p, 1);
         }
         if (pg != NULL) {
+            s_dirty[p] = 1;
             memcpy(pg + off, s, k);
             s_page_stamp[p] = ++s_stamp;
         }
@@ -167,7 +266,8 @@ int pc_spu_read(u32 addr, void *dst, u32 n) {
         u32 p = addr >> PAGE_SHIFT, off = addr & (PAGE_SIZE - 1u);
         u32 k = PAGE_SIZE - off;
         if (k > n) k = n;
-        if (s_page[p]) memcpy(d, s_page[p] + off, k); else memset(d, 0, k);
+        if (s_page[p]) memcpy(d, s_page[p] + off, k);
+        else if (!(s_inswap[p] && swap_read(p, off, d, k))) memset(d, 0, k);
         d += k;
         addr += k;
         n -= k;
@@ -186,7 +286,8 @@ int pc_spu_dma_write(u32 addr, const void *src, u32 src_len, u32 n) {
 
 void pc_spu_ram_clear(void) {
     for (u32 p = 0; p < PAGE_COUNT; p++) {
-        if (s_page[p]) memset(s_page[p], 0, PAGE_SIZE);
+        if (s_page[p]) { memset(s_page[p], 0, PAGE_SIZE); s_dirty[p] = 1; }
+        s_inswap[p] = 0;
     }
 }
 
@@ -320,7 +421,10 @@ static void hw_levels(const Voice *v, u8 *vol, u8 *pan) {
     l = (l * vol_mag(s_main_l)) >> 15;
     r = (r * vol_mag(s_main_r)) >> 15;
     m = l > r ? l : r;
-    *vol = (u8)(m >> 8);
+    /* round, and keep a quiet voice audible: 7-bit channel volume steps are coarse at low levels */
+    m = (m + 128) >> 8;
+    if (m > 127) m = 127;
+    *vol = (u8)m;
     *pan = m == 0 ? 64 : (u8)(64 + ((r - l) * 63) / m);
 }
 
@@ -375,6 +479,9 @@ static void advance(Voice *v, u32 dt) {
 }
 
 static void spu_tick(void) {
+#ifdef MML1_DEBUG_HUD
+    s_ticks++;
+#endif
     u32 now = cpuGetTiming();
     u32 dt = now - s_last_clk;
     u32 n44 = (u32)(((u64)dt * 44100u) / CLK);
@@ -485,6 +592,18 @@ static void key_on_voice(int i) {
     v->hw_pan = 64;
     if (v->rate == 0) return;
     c = chan_alloc(i);
+#ifdef MML1_DEBUG_HUD
+    if (s_kl_n < 3000u) {
+        KonLog *k = &s_kl[s_kl_n++];
+        u32 a0 = v->cur & (PC_SPU_RAM_SIZE - 1u);
+        const u8 *pg = s_page[a0 >> PAGE_SHIFT];
+        k->tick = s_ticks; k->start = v->cur; k->pitch = v->reg.pitch; k->vl = v->reg.vol_l; k->vr = v->reg.vol_r;
+        k->voice = (u8)i; k->present = pg != NULL; k->ch = (u8)c;
+        k->nz = 0;
+        if (pg) { for (int q = 0; q < 16; q++) if (pg[(a0 & (PAGE_SIZE - 1u)) + q]) k->nz = 1; }
+        if (!k->nz) g_spu_konnopage++;
+    }
+#endif
     if (c < 0) return;
     fill(v, s_ring[c], lead_of(v->rate));
 }
@@ -535,8 +654,37 @@ int pc_spu_voice_set(int i, const PcSpuVoice *p) {
     return 0;
 }
 
+/* bring the sample a voice is about to play into RAM: its pages up to the first Loop End block (or PREFETCH_PAGES), and the
+ * repeat page. The pages are then pinned for as long as the voice is keyed. */
+static void voice_prefetch(Voice *v) {
+    u32 a = v->reg.start & (PC_SPU_RAM_SIZE - 1u) & ~15u;
+    u32 p0 = a >> PAGE_SHIFT, pp, hi = p0;
+    int found = 0;
+    for (pp = p0; pp < PAGE_COUNT && pp < p0 + PREFETCH_PAGES && !found; pp++) {
+        const u8 *pg;
+        if (!s_page[pp] && !page_fault_in(pp)) break;
+        s_page_stamp[pp] = ++s_stamp;
+        hi = pp;
+        pg = s_page[pp];
+        for (u32 o = (pp == p0) ? (a & (PAGE_SIZE - 1u)) : 0u; o < PAGE_SIZE; o += 16u) {
+            if (pg[o + 1u] & PC_SPU_FLAG_END) { found = 1; break; }
+        }
+    }
+    v->pin_lo = (u16)p0;
+    v->pin_hi = (u16)hi;
+    if (v->reg.repeat) {
+        u32 r = (v->reg.repeat & (PC_SPU_RAM_SIZE - 1u)) >> PAGE_SHIFT;
+        if (r < p0 || r > hi) {
+            if (s_page[r] || page_fault_in(r)) s_page_stamp[r] = ++s_stamp;
+        }
+    }
+}
+
 void pc_spu_key_on(u32 mask) {
     spu_init();
+    for (int i = 0; i < PC_SPU_VOICES; i++) {
+        if (mask & (1u << i)) voice_prefetch(&s_v[i]);
+    }
     for (int i = 0; i < PC_SPU_VOICES; i++) {
         if (mask & (1u << i)) {
             int ime = enterCriticalSection();
@@ -766,3 +914,20 @@ void nds_audio_stats(u32 *pages_kib, u32 *failed, u32 *active) {
     if (failed) *failed = s_xa_frames >> 10;
     if (active) *active = a;
 }
+
+#ifdef MML1_DEBUG_HUD
+#include <stdio.h>
+void nds_spu_klog_dump(const char *path) {
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    fprintf(f, "swapout %u swapin %u swapfail %u slots %u\n", (unsigned)g_spu_swapout, (unsigned)g_spu_swapin, (unsigned)g_spu_swapfail, (unsigned)s_nslots);
+    fprintf(f, "steals %u nopage %u pages %uK failed %u\n", (unsigned)g_spu_steals, (unsigned)g_spu_konnopage, (unsigned)(s_page_bytes >> 10), (unsigned)s_page_failed);
+    for (u32 i = 0; i < s_kl_n; i++) {
+        const KonLog *k = &s_kl[i];
+        fprintf(f, "%u v%u %05x p%04x vl%04x vr%04x pg%u nz%u ch%d\n", (unsigned)k->tick, k->voice, (unsigned)k->start, k->pitch, k->vl, k->vr, k->present, k->nz, (int)(s8)k->ch);
+    }
+    for (u32 i = 0; i < s_st_n; i++) fprintf(f, "%u STEAL req%03x victim%03x\n", (unsigned)s_st[i].tick, s_st[i].req, s_st[i].victim);
+    { fprintf(f, "0 MAP "); for (u32 q = 0; q < PAGE_COUNT; q++) fputc(s_page[q] ? 49 : 48, f); fputc(10, f); }
+    fclose(f);
+}
+#endif
