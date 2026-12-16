@@ -5,6 +5,7 @@ void nds_gx_tex_format(u32 v);
 void nds_gx_pal_format(u32 v);
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 
 /* See gpu_tex_nds.h for the design. */
 
@@ -68,6 +69,16 @@ static u32 s_flush_vb;
 
 static NdsTexStats s_st;
 static u32 s_frame_tex_overflow, s_frame_pal_overflow;
+#ifdef MML1_DEBUG_HUD
+#define DBGC(x) x
+#else
+#define DBGC(x)
+#endif
+#ifdef MML1_DEBUG_HUD
+u32 g_acc_to, g_acc_smax;
+u32 g_acc_p4max, g_acc_p8max, g_acc_p4o, g_acc_p8o;
+u32 g_dbg_p4used, g_dbg_p8used, g_dbg_p4o, g_dbg_p8o, g_dbg_p4o_f, g_dbg_p8o_f;
+#endif
 
 /* framebuffer rectangles (draw areas of at least 256x200): never shadowed */
 static u16 s_fb[2][4];
@@ -735,34 +746,68 @@ static int get_window(u8 cx, u8 cy, u8 tp, u8 n, u8 vh) {
     return i == 0xFFFFFFFFu ? -1 : (int)i;
 }
 
+/* Page entries hold a range of 32-row bands. Requests that no single entry covers used to allocate their own range,
+ * so a page used in a frame with bands 0-1, 1-1, 1-2, 2-3, 3-3, ... ended up with overlapping entries of up to twice
+ * the units of the page's real extent (61 of the 64 units in the forest, and the late polygons of the frame -- the HUD
+ * sprites -- found no free group and were dropped on alternate frames). A new entry now takes the hull of the request
+ * and every recent entry of the same page, and a lookup picks the widest entry that covers the request, so the
+ * overlapping fragments stop being touched and age out. */
+#define PAGE_HULL_FRAMES 8u
+
 static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 *got_vh) {
     TexSlot *ts = s_ts[s_back];
     /* n: 4bpp 1, 8bpp 2, 15bpp regions wide; units for 128 rows: 4bpp 1, 8bpp 2, 15bpp n */
     const u8 nw = n;
     const u32 rows_units = tp == 0u ? 1u : tp == 3u ? 2u : (u32)n;
-    const u32 units = rows_units * ((u32)(vh & 7u) - (u32)(vh >> 3) + 1u);
+    u32 units;
     u32 gen = tp == 3u ? page_gen(cx, cy, 1u) + clut_gen(clut, 16u) * 7u : page_gen(cx, cy, tp == 1u ? 2u : n);
-    u32 i, best;
+    u32 i, best, hit = 0xFFFFFFFFu, hit_units = 0;
+    u32 lo = (u32)(vh >> 3), hi = (u32)(vh & 7u);
 
     for (i = 0; i < SLOTS_PER_HALF; i++) {
         TexSlot *e = &ts[i];
+        if (!e->valid || !e->head || e->cx != cx || e->cy != cy || e->tp != tp) {
+            continue;
+        }
         if (tp == 3u && e->clut != clut) {
             continue;
         }
-        if (e->valid && e->head && e->cx == cx && e->cy == cy && e->tp == tp && e->nw >= nw &&
-            (e->vh >> 3) <= (vh >> 3) && (e->vh & 7u) >= (vh & 7u)) {
-            if (tp != 3u) gen = page_gen(cx, cy, tp == 1u ? 2u : e->nw);
-            if (e->gen != gen) {
-                queue_page(i, cx, cy, tp, e->nw, e->vh, clut);
-                e->gen = gen;
+        if (e->nw >= nw && (e->vh >> 3) <= (vh >> 3) && (e->vh & 7u) >= (vh & 7u)) {
+            if (hit == 0xFFFFFFFFu || e->nslots > hit_units) {
+                hit = i;
+                hit_units = e->nslots;
             }
-            e->age = ++s_age;
-            e->frame = s_frame;
-            *got_vh = e->vh;
-            return (int)i;
+        }
+        if (e->nw == nw && e->frame != s_frame && s_frame - e->frame <= PAGE_HULL_FRAMES) {
+            if ((u32)(e->vh >> 3) < lo) lo = (u32)(e->vh >> 3);
+            if ((u32)(e->vh & 7u) > hi) hi = (u32)(e->vh & 7u);
         }
     }
-    best = alloc_units(units, cx, cy, tp, nw, vh, clut, gen);
+    if (hit != 0xFFFFFFFFu) {
+        TexSlot *e = &ts[hit];
+        if (tp != 3u) gen = page_gen(cx, cy, tp == 1u ? 2u : e->nw);
+        if (e->gen != gen) {
+            queue_page(hit, cx, cy, tp, e->nw, e->vh, clut);
+            e->gen = gen;
+        }
+        e->age = ++s_age;
+        e->frame = s_frame;
+        *got_vh = e->vh;
+        return (int)hit;
+    }
+    {
+        const u8 req = vh;
+        vh = (u8)((lo << 3) | hi);
+        units = rows_units * (hi - lo + 1u);
+        best = alloc_units(units, cx, cy, tp, nw, vh, clut, gen);
+        if (best == 0xFFFFFFFFu && vh != req) {
+            /* no free group for the hull: the request alone may still fit */
+            s_frame_tex_overflow--;
+            vh = req;
+            units = rows_units * ((u32)(req & 7u) - (u32)(req >> 3) + 1u);
+            best = alloc_units(units, cx, cy, tp, nw, vh, clut, gen);
+        }
+    }
     if (best == 0xFFFFFFFFu) {
         return -1;
     }
@@ -837,7 +882,7 @@ static int get_pal(u16 clut, int is8, u8 *t0) {
             }
         }
         if (victim == 0xFFFFFFFFu) {
-            s_frame_pal_overflow++;
+            s_frame_pal_overflow++; DBGC(g_dbg_p4o_f++;)
             return -1;
         }
         p[victim].valid = 1;
@@ -876,7 +921,7 @@ static int get_pal(u16 clut, int is8, u8 *t0) {
             }
         }
         if (victim == 0xFFFFFFFFu) {
-            s_frame_pal_overflow++;
+            s_frame_pal_overflow++; DBGC(g_dbg_p8o_f++;)
             return -1;
         }
         p[victim].valid = 1;
@@ -1051,7 +1096,14 @@ void ntex_before_flush(void) {
             s_st.frame_units[s_ts[s_back][s_ts[s_back][i].owner].tp & 3u]++;
         }
     }
+#ifdef MML1_DEBUG_HUD
+    { u32 k, c4 = 0, c8 = 0;
+      for (k = 0; k < PAL4_ENTRIES; k++) if (s_p4[s_back][k].valid && s_p4[s_back][k].frame == s_frame) c4++;
+      for (k = 0; k < PAL8_ENTRIES; k++) if (s_p8[s_back][k].valid && s_p8[s_back][k].frame == s_frame) c8++;
+      if (c4 > g_acc_p4max) g_acc_p4max = c4; if (c8 > g_acc_p8max) g_acc_p8max = c8; g_acc_p4o += g_dbg_p4o_f; g_acc_p8o += g_dbg_p8o_f; g_dbg_p4used = c4; g_dbg_p8used = c8; g_dbg_p4o = g_dbg_p4o_f; g_dbg_p8o = g_dbg_p8o_f; g_dbg_p4o_f = g_dbg_p8o_f = 0; }
+#endif
     s_st.frame_slots_used = used;
+    DBGC(g_acc_to += s_frame_tex_overflow; if (used > g_acc_smax) g_acc_smax = used;)
     s_st.frame_tex_overflow = s_frame_tex_overflow;
     s_st.frame_pal_overflow = s_frame_pal_overflow;
     s_frame_tex_overflow = 0;

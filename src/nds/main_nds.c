@@ -134,17 +134,18 @@ static void on_game_vblank(u32 vblank) {
 #if defined(MML1_DEBUG_HUD) && defined(MML1_AUTOPILOT)
             {
                 /* perf log for headless runs: one line per window, written to fat:/mml1/perf.txt once at 340 s */
-                static u16 pl[400][4];
+                static u16 pl[400][10];
                 static u32 pn, pdone;
                 if (pn < 400u) {
                     pl[pn][0] = (u16)s_fps10; pl[pn][1] = (u16)s_cpu100; pl[pn][2] = (u16)g.last_frame_polys; pl[pn][3] = (u16)(rv / 60u);
+                    { extern u32 g_acc_p4max,g_acc_p8max,g_acc_p4o,g_acc_p8o; pl[pn][4]=(u16)g_acc_p4max; pl[pn][5]=(u16)g_acc_p8max; pl[pn][6]=(u16)g_acc_p4o; pl[pn][7]=(u16)g_acc_p8o; { extern u32 g_acc_to,g_acc_smax; pl[pn][8]=(u16)g_acc_to; pl[pn][9]=(u16)g_acc_smax; g_acc_to=g_acc_smax=0; } g_acc_p4max=g_acc_p8max=g_acc_p4o=g_acc_p8o=0; }
                     pn++;
                 }
                 if (!pdone && rv >= 20400u) {
                     FILE *pf = fopen("fat:/mml1/perf.txt", "w");
                     pdone = 1;
                     if (pf) {
-                        for (u32 i = 0; i < pn; i++) fprintf(pf, "%u %u %u %u\n", pl[i][3], pl[i][0], pl[i][1], pl[i][2]);
+                        for (u32 i = 0; i < pn; i++) fprintf(pf, "%u %u %u %u %u %u %u %u %u %u\n", pl[i][3], pl[i][0], pl[i][1], pl[i][2], pl[i][4], pl[i][5], pl[i][6], pl[i][7], pl[i][8], pl[i][9]);
                         fclose(pf);
                     }
                 }
@@ -195,6 +196,9 @@ static void on_game_vblank(u32 vblank) {
                    (unsigned)g_dbg_semi[0], (unsigned)g_dbg_semi[1], (unsigned)g_dbg_semi[2], (unsigned)g_dbg_semi[3],
                    (unsigned)g_dbg_semi[4], (unsigned)g_dbg_semi[5], (unsigned)g_dbg_semi[6]);
         }
+#ifdef MML1_DEBUG_HUD
+        { extern u32 g_dbg_p4used,g_dbg_p8used,g_dbg_p4o,g_dbg_p8o; printf("P4:%u/%u P8:%u/%u   \n",(unsigned)g_dbg_p4used,(unsigned)g_dbg_p4o,(unsigned)g_dbg_p8used,(unsigned)g_dbg_p8o); }
+#endif
         printf("G/f V:%-5u C:%-5u X:%-6u\nM:%-4u N:%-4u CPU:%u.%02uvb/f \n",
                (unsigned)s_rtps_f, (unsigned)s_cmd_f, (unsigned)s_xfer_f, (unsigned)s_mvm_f, (unsigned)s_ncl_f,
                (unsigned)(s_cpu100 / 100u), (unsigned)(s_cpu100 % 100u));
