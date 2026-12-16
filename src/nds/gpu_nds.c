@@ -1099,8 +1099,11 @@ static int s_early_flushed;
 static u32 s_early_off;
 u32 g_early_flushes;
 
+#ifndef NDS_EARLY_FLUSH
+#define NDS_EARLY_FLUSH 1
+#endif
 static void nds_gpu_walk_done(void) {
-    if (s_walks_this_flip == 1u && s_walks_prev_flip == 1u && s_early_off == 0u && s_in_frame && s_frame_dirty) {
+    if (NDS_EARLY_FLUSH && s_walks_this_flip == 1u && s_walks_prev_flip == 1u && s_early_off == 0u && s_in_frame && s_frame_dirty) {
         nds_gpu_end_frame();
         nds_gpu_begin_frame();
         s_early_flushed = 1;
