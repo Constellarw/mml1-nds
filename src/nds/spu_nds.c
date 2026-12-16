@@ -928,6 +928,17 @@ static void sink_cd_input(void *ctx, const s16 *lr, u32 nframes) {
     (void)nframes;     /* CD audio goes through xa_out at its native rate */
 }
 static PcXaSink s_xa_sink;
+/* the XA (file, channel) the drive last handed to the decoder, and when: cd_nds.c reads only the header of an
+ * interleaved XA sector of another channel while a stream plays (the drive's filter drops it anyway) */
+u8 g_xa_want_file, g_xa_want_chan;
+u32 g_xa_want_read;
+extern u32 g_cd_reads;
+static void nds_xa_sector(const PcCdXaSector *sector, void *user) {
+    g_xa_want_file = sector->file;
+    g_xa_want_chan = sector->channel;
+    g_xa_want_read = g_cd_reads;
+    pc_xa_sink_sector(sector, user);
+}
 static void sink_seq_tick(void *ctx) { (void)ctx; pc_snd_seq_tick(); }
 
 void nds_audio_init(void) {
@@ -939,7 +950,7 @@ void nds_audio_init(void) {
     sink.seq_tick = sink_seq_tick;
     pc_sound_set_sink(&sink);
     pc_xa_sink_init(&s_xa_sink, NULL, xa_out, NULL);
-    pc_xa_sink_install(&s_xa_sink);
+    (void)pc_cd_set_xa_sink(nds_xa_sector, &s_xa_sink);
 }
 
 void nds_audio_stats(u32 *pages_kib, u32 *failed, u32 *active) {

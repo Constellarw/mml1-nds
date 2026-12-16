@@ -51,6 +51,7 @@ struct PcCdImage {
 
 static const u8 k_sync[12] = {0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00};
 
+u32 g_cd_reads;
 static int s_storage_probed;
 static int s_fat_ok;
 static int s_nitro_ok;
@@ -467,7 +468,25 @@ int pc_cd_image_read(PcCdImage *image, s32 lba, u8 *out, char *err, size_t err_s
                 return -1;
             }
             if (raw) {
-                if (fread(slot->data, 1, PC_CD_SECTOR_SIZE, image->fp) != PC_CD_SECTOR_SIZE) {
+                /* header first: an XA audio sector of another (file, channel) than the stream playing would be dropped
+                 * by the drive's filter, so its 2328 data bytes are not read (XA interleaves 8 channels: 7 of 8
+                 * sectors, ~300 KB/s of SD reads on a slow flashcard while Roll talks) */
+                extern u8 g_xa_want_file, g_xa_want_chan;
+                extern u32 g_xa_want_read;
+                const u32 hdr = PC_CD_OFF_SUBHEADER + 8u;
+                if (fread(slot->data, 1, hdr, image->fp) != hdr) {
+                    set_err(err, err_size, "PAK raw read error at LBA %d", (int)lba);
+                    return -1;
+                }
+                g_cd_reads++;
+                if ((slot->data[PC_CD_OFF_SUBHEADER + 2] & 0x04u) && g_cd_reads - g_xa_want_read < 32u &&
+                    (slot->data[PC_CD_OFF_SUBHEADER] != g_xa_want_file || slot->data[PC_CD_OFF_SUBHEADER + 1] != g_xa_want_chan)) {
+                    memset(slot->data + hdr, 0, PC_CD_SECTOR_SIZE - hdr);
+                    memcpy(out, slot->data, PC_CD_SECTOR_SIZE);
+                    slot->valid = 0;   /* never cached: another filter may want it */
+                    return 0;
+                }
+                if (fread(slot->data + hdr, 1, PC_CD_SECTOR_SIZE - hdr, image->fp) != PC_CD_SECTOR_SIZE - hdr) {
                     set_err(err, err_size, "PAK raw read error at LBA %d", (int)lba);
                     return -1;
                 }
