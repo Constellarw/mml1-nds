@@ -282,3 +282,18 @@ Screens at 300 s match the old build. NATIVE_MAP=0 builds the old path.
 - XA prefill: lead 7400 gives underruns 10 -> 8 but leaves 280 samples of ring headroom (bursts would drop audio); ring 16384 +
   lead 12000 gives 10. The 23-25 s underruns fall in the load after the title (black screen), where the game does not wait on
   vblanks, so the clock delivers no sectors; a bigger lead does not cover it.
+
+## AA gate, XA load catch-up (2026-12-16 19:25)
+
+- Sprite AA pass now only for small opaque sprites in a frame whose dialogue box (untextured subtractive rect 64-255 x 16-127)
+  came before them. Dialogue text in the long route renders as with the ungated pass (shots s0120/s0130, "Do you see a door?").
+  In the corridor the gated pass is never called (debug counter 0 over the run), yet the corridor stays at 15.8-15.9 (AA off
+  in the old tree: 18.02). Moving the pass to ITCM put submit_polygon back at its old address: still 15.80. So the corridor
+  gap is not the pass itself; the earlier "early return = 18.02" build let the compiler drop the code, which made the binary
+  identical to the AA-off one. Open: find what in the newer tree (or which layout) costs it (current tree with AA off: build tH).
+- XA: underruns came from the virtual clock falling behind real time while the game loads after the title without a frame
+  wait (lag 35 -> 85 vblanks in 2 s; the clock moves by the PS1 cost of the work only). While CD audio streams, the vblank
+  observer now moves the clock on to real time (at most 10 vblanks at a time, not nested). Long route underruns 10 -> 0;
+  loads and the route still work.
+- Release defaults (skip 4, AA gate, XA catch-up), build tG: corridor 16.41 shown / 19.28 game fps, forest 15.45 / 16.45
+  (8d2f970 equivalent sN: 16.33 / 19.17 and 15.17 / 16.19).
