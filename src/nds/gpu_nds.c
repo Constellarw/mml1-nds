@@ -999,7 +999,10 @@ void nds_gpu_end_frame(void) {
     ntex_before_flush();
     glClearColor((uint8_t)(s_clear_r >> 3), (uint8_t)(s_clear_g >> 3), (uint8_t)(s_clear_b >> 3), 31);
     gxq_finish();
-#ifdef MML1_DEBUG_HUD
+#ifndef NDS_GX_HUD
+#define NDS_GX_HUD 1
+#endif
+#if defined(MML1_DEBUG_HUD) && NDS_GX_HUD
     {
         /* GX health for the HUD: polygon / vertex RAM of this frame, the min free line buffer count (RDLINES, 0-46) and
          * the sticky DISP3DCNT bits 12 (line buffer underflow) and 13 (polygon/vertex RAM overflow), cleared by writing 1 */
@@ -1587,7 +1590,7 @@ u32 __real_gpu_walk_ot(const u32 *ot);
  * vblanks, this frame's ordering table is walked for its VRAM transfers and environment only (no polygon reaches GX, no
  * texture is bound or uploaded). Nothing gets flushed, and GX keeps showing the last scene. Never two frames in a row. */
 #ifndef NDS_SKIP_BEHIND
-#define NDS_SKIP_BEHIND 0
+#define NDS_SKIP_BEHIND 4
 #endif
 u32 g_skipped_frames;
 #if NDS_SKIP_BEHIND
