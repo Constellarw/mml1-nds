@@ -265,6 +265,6 @@ Screens at 300 s match the old build. NATIVE_MAP=0 builds the old path.
   (16.2), busy ruin 245-290 s 11.0 -> 12.2 (17.6), long route drops 7790 -> 4704 (the route drifts once the game runs faster).
   perf.txt column 10 holds the skip-adjusted game frame rate when frames were skipped.
 - Open: the same-tree baseline (sM) measures corridor 15.95 / forest 14.93 against 17.89 / 15.70 for sEC/sEF; the cause is
-  being bisected (GX HUD register reads in debug builds are the first suspect, NDS_GX_HUD=0 build sO).
+  not found yet: not the GX HUD reads (NDS_GX_HUD=0 build sO: corridor 15.97). Next suspects: 5eacb5a (ntex_set_prio per rect), 59ed727.
 - Clips: /workspace/prints/mml1_busy_room.mp4 (30 s, enemies room, audio) and mml1_dialogue_room.mp4 (30 s, dialogue box),
   recorded real time with audio from build sJ (debug HUD, autopilot, before the skip).
