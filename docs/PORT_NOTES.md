@@ -100,3 +100,12 @@ Screens at 300 s match the old build. NATIVE_MAP=0 builds the old path.
   screen must be re-measured (was 45K on 6c827d9).
 - Profile after tiles (forest): nds_native_face 17%, nds_native_tile 8.5%, memcmp in the
   matrix snapshot dedup 7%, mode-0 walker 6.7%, remaining GTE (models/actors) ~13%.
+- GTE control generation counter (skip the snapshot memcmp when no control reg changed) plus a
+  ring-overrun guard: corridor 14.28 / 4.16, forest 11.44 / 5.04 (within noise of the previous
+  build; kept for the overrun safety, refusals fall back to the old path).
+- Tried nds_native_face + tile walker in ITCM (ARM): corridor dropped to 12.65 / 4.73 (repeatable,
+  runs are deterministic), forest unchanged. Reverted.
+- 12-minute runs (corridor autopilot, forest after save load) on the guard build: no hang.
+- Memory: HUD heap in the forest after the same save load is 165K vs 185K on the old build
+  (-20K). Applied to the 45K SUPPORT-screen figure this is ~25K, under the 40K budget; must be
+  won back (smaller snapshot ring, -Os for cold game code) before the release zip is rebuilt.
