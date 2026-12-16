@@ -95,7 +95,41 @@
      s32 pad[2]; /* never used: the frame's two words at sp+0x10 / sp+0x14 (the frame-pad device above) */
      s32 clip_area, depth_or_sz0, corner_or_sz1, uv_or_sz2, uv_or_sz3; /* NCLIP's result and SZ0..SZ3 (depth_or_sz0 then the depth; corner_or_sz1 first holds each corner word, uv_or_sz2 / uv_or_sz3 last the uv words) */
      u32 word1 = ((u32 *)pair)[1]; /* the face list word; then the clut / tpage word; then, ahead of the loop, the link mask (one register in the asm) */
-@@ -4261,7 +4306,15 @@
+@@ -3655,6 +3700,9 @@
+ #define OUT ((MATRIX *)MEMMAP_PTR(SCRATCHPAD(0xC0))) /* the part's matrix */
+ #define CUR (*(u32 *)MEMMAP_PTR(SCRATCHPAD(0xE8)))   /* the primitive-buffer address */
+ /* FAKEMATCH(frame-pad, edited body): an unused s32 pad[4] gives the original 0x10 bytes at sp+0x10..0x1F; its sibling Contact_carry_position is in another file (refused 2026-11-07) */
++#ifdef NDS_NATIVE_MAP
++#include "native_mesh_game.inc"
++#endif
+ void Player_draw_mesh_parts(u8 *pl, u32 *ot) {
+     s32 row, k, i, n, j;
+     s32 pad[4]; /* never read or written: the frame bytes sp+0x10..0x1F */
+@@ -3712,6 +3760,11 @@
+  * old entry's word in the tag, becomes the entry, and its first colour word is the colour word at scratchpad 0xE4. */
+ /* FAKEMATCH(ps1-split, edited body): the scratchpad's colour and fog words through PS1_GET_SCRATCH_WORD (R1, user 2026-11-19; FP6-Q1 (a), user 2026-12-02); the mesh's header and its triangle list are walked as words, the cursor form of Tile_draw (fsw1-W5). Functest src/pc/functest/Mesh_draw_gouraud_tris.c. */
+ void Mesh_draw_gouraud_tris(void *mesh, u32 *ot, u32 *verts) {
++#ifdef NDS_NATIVE_MAP
++    if (nds_native_mesh(mesh, ot, verts, 0)) {
++        return;
++    }
++#endif
+     /* PS1-layout: p is first the mesh header as words (MeshHdr; the caller passes it typed), then the packet being drawn; the triangle list as words,
+      * MESH_TRI_REC_WORDS a record (MeshTriRec); corner_word stands on a record's index word and p on its packet of the current buffer, two cursors of
+      * one stride, as the original's are (it moves the header's address into the packet cursor's register on entry) */
+@@ -3761,6 +3814,11 @@
+  * or'ed in (the quad code). */
+ /* FAKEMATCH(ps1-split, edited body): the scratchpad's colour and fog words through PS1_GET_SCRATCH_WORD (R1, user 2026-11-19; FP6-Q1 (a), user 2026-12-02); the mesh's header and its quad list are walked as words, the cursor form of Mesh_draw_gouraud_tris (GW-Q1 (a), orchestrator 2026-12-06 on that precedent). Functest src/pc/functest/Mesh_draw_gouraud_quads.c. */
+ void Mesh_draw_gouraud_quads(void *mesh, u32 *ot, u32 *verts) {
++#ifdef NDS_NATIVE_MAP
++    if (nds_native_mesh(mesh, ot, verts, 1)) {
++        return;
++    }
++#endif
+     /* PS1-layout: p is first the mesh header as words (MeshHdr; the caller passes it typed), then the packet being drawn; the quad list as words,
+      * MESH_QUAD_REC_WORDS a record (MeshQuadRec); corner_word stands on a record's index word and p on its packet of the current buffer, two cursors of
+      * one stride, as the original's are (it moves the header's address into the packet cursor's register on entry) */
+@@ -4261,7 +4319,15 @@
  /* m7-fablepass9 (FUNCTIONAL before): each GTE sequence is one statement of gte.h (the three-vertex load, the commands with their load
   * delay, the three screen stores), as the original's inline sequences. Equivalence test kept: src/pc/functest/Model_draw_jointed_block.c. */
  /* FAKEMATCH(ps1-split, edited body): the record's four vertex numbers are read as one word and each primitive's colour / code word, texture words and fourth screen word are stored whole (one lw, one sw each), through PS1_GET_BYTE_QUAD_WORD, PS1_SET_BYTE_QUAD_WORD, PS1_SET_BYTE_BYTE_HALF_WORD, PS1_SET_HALF_PAIR_WORD, PS1_SET_TAG_WORD and the scratchpad words through PS1_GET_SCRATCH_WORD / PS1_SET_SCRATCH_WORD (the access-width rulings of 2026-11-08 and 2026-11-19, R1) */

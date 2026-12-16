@@ -131,3 +131,10 @@ Screens at 300 s match the old build. NATIVE_MAP=0 builds the old path.
   swap at the next vblank. Now, when the previous flip saw a single walk, the frame is flushed at
   the end of its walk (anything drawn after it disables the mode for 120 flips).
   Corridor 14.49 -> 15.45 fps / 3.84 vb/f; forest 11.44 -> 12.79 / 4.58.
+- Matrix snapshot compare as an inline 14-word xor instead of memcmp (4.7% of forest CPU):
+  corridor 15.45 -> 15.81, forest 12.79 -> 13.36.
+- Player meshes (Mesh_draw_gouraud_tris/quads, Mega Man) native: corners to eye space on the CPU,
+  triple-product cull, same AVSZ slot; the record keeps its uv/CLUT/tpage words and the screen
+  point words carry the native header, vertex table and index word (kind 3, bit 18).
+  Corridor 15.81 -> 17.25 fps / 3.47 vb/f; forest 13.36 -> 14.16 / 4.11. GTE vertex count per
+  frame in the corridor 1327 -> 214. Mega Man, Roll and Data render as before.

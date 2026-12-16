@@ -286,6 +286,11 @@ static unsigned int s_nmtx_gen = 0xFFFFFFFFu;
 static int s_nmtx_gen_res = -1;
 
 static int native_mtx_snapshot_slow(void);
+static inline int nmtx_same(const s32 *a, const s32 *b) {
+    u32 d = 0;
+    for (int k = 0; k < 14; k++) d |= (u32)(a[k] ^ b[k]);
+    return d == 0;
+}
 int nds_native_mtx_snapshot(void) {
     /* the GTE control registers have not been written since the last snapshot: same answer */
     if (nds_gte_cgen == s_nmtx_gen) {
@@ -312,7 +317,7 @@ static int native_mtx_snapshot_slow(void) {
     for (int k = 9; k < 12; k++) {
         if (t[k] > 0x100000 || t[k] < -0x100000) return -1;
     }
-    if (s_nmtx_last != 0xFFFFFFFFu && memcmp(s_nmtx[s_nmtx_last], t, sizeof(t)) == 0) {
+    if (s_nmtx_last != 0xFFFFFFFFu && nmtx_same(s_nmtx[s_nmtx_last], t)) {
         nds_native_mtx_cur = s_nmtx[s_nmtx_last];
         return (int)s_nmtx_last;
     }
@@ -408,15 +413,27 @@ void nds_native_face(const u32 *w) {
     } else if (kind == 3u) {
         /* jointed model block face (native_model_game.inc): uv halfwords of the record, the block's vertex table, the index word */
         extern u8 g_arena[];
-        const u16 *uv = (const u16 *)(g_arena + (w[2] & 0xFFFFFCu));
-        const s16 *vt = (const s16 *)(g_arena + (w[3] & 0xFFFFFCu));
-        u32 idx = w[4];
+        const s16 *vt;
+        u32 idx;
+        if ((w0 >> 18) & 1u) {
+            /* player mesh record (native_mesh_game.inc): uv / CLUT / tpage words in place */
+            vt = (const s16 *)(g_arena + (w[1] & 0xFFFFFCu));
+            idx = w[3];
+            clut = (u16)(w[2] >> 16);
+            tpage = (u16)(w[4] >> 16);
+            z2 = (w[2] & 0xFFFFu) | ((w[4] & 0xFFFFu) << 16);
+            z3 = (w[6] & 0xFFFFu) | (tri ? 0u : ((w[8] & 0xFFFFu) << 16));
+        } else {
+            const u16 *uv = (const u16 *)(g_arena + (w[2] & 0xFFFFFCu));
+            vt = (const s16 *)(g_arena + (w[3] & 0xFFFFFCu));
+            idx = w[4];
+            z2 = (u32)uv[0] | ((u32)uv[1] << 16);
+            z3 = (u32)uv[2] | (tri ? 0u : ((u32)uv[3] << 16));
+        }
         for (k = 0; k < (tri ? 3u : 4u); k++) {
             const s16 *e = vt + ((idx >> (8u * k)) & 0xFFu) * 4u;
             vx[k] = e[0]; vy[k] = e[1]; vz[k] = e[2];
         }
-        z2 = (u32)uv[0] | ((u32)uv[1] << 16);
-        z3 = (u32)uv[2] | (tri ? 0u : ((u32)uv[3] << 16));
     } else {
         /* terrain tile face (1 quad, 2 triangle): uv words in place, corners as x, z halfwords and one y */
         z2 = w[2]; z3 = w[8];
