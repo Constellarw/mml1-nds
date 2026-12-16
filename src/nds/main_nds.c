@@ -207,12 +207,14 @@ static void on_game_vblank(u32 vblank) {
         printf("G/f V:%-5u C:%-5u X:%-6u\nM:%-4u N:%-4u CPU:%u.%02uvb/f \n",
                (unsigned)s_rtps_f, (unsigned)s_cmd_f, (unsigned)s_xfer_f, (unsigned)s_mvm_f, (unsigned)s_ncl_f,
                (unsigned)(s_cpu100 / 100u), (unsigned)(s_cpu100 % 100u));
+#ifdef MML1_DEBUG_HUD
+        { extern u32 g_gx_prams, g_gx_vrams, g_gx_rdl, g_gx_underflows, g_gx_overflows; printf("GX p%-4u v%-4u rl%-2u uf%u ov%u \n", (unsigned)g_gx_prams, (unsigned)g_gx_vrams, (unsigned)g_gx_rdl, (unsigned)g_gx_underflows, (unsigned)g_gx_overflows); }
+#endif
 #ifdef MML1_AUTOPILOT
         {
             const u8 *gw = (const u8 *)ps1_to_host(0x800C1B60u);
             printf("AP:%d P:%-6u cd:%u+%-5u\nST:%02X %02X %02X %02X \n", s_ap_presses, (unsigned)s_ap_pass,
                    (unsigned)s_ap_cd, (unsigned)s_ap_since, gw[0], gw[1], gw[2], gw[3]);
-            { extern u32 g_gx_prams, g_gx_vrams, g_gx_rdl, g_gx_underflows, g_gx_overflows; printf("GX p%-4u v%-4u rl%-2u uf%u ov%u \n", (unsigned)g_gx_prams, (unsigned)g_gx_vrams, (unsigned)g_gx_rdl, (unsigned)g_gx_underflows, (unsigned)g_gx_overflows); }
         }
 #endif
         fflush(stdout);

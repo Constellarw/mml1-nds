@@ -77,7 +77,11 @@ static u32 s_frame_tex_overflow, s_frame_pal_overflow;
 #endif
 #ifdef MML1_DEBUG_HUD
 u32 g_acc_to, g_acc_smax;
+#ifdef MML1_AUTOPILOT
 static char s_odump[12288];
+#else
+static char s_odump[4];
+#endif
 static u32 s_odump_len, s_odump_n;
 void nds_tex_odump(const char *path) { FILE *f = fopen(path, "w"); if (f) { fwrite(s_odump, 1, s_odump_len, f); fclose(f); } }
 u32 g_acc_p4max, g_acc_p8max, g_acc_p4o, g_acc_p8o;
