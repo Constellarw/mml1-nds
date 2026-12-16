@@ -163,6 +163,9 @@ void nds_gx_pal_format(u32 v) { GFX_PAL_FORMAT = v; }
  */
 
 #define NDS_MAX_POLYS     1950u
+#ifdef MML1_DEBUG_HUD
+u32 g_acc_drop;
+#endif
 #define NDS_MAX_VERTS     5800u
 
 static int s_console_inited;
@@ -919,6 +922,9 @@ void nds_gpu_init(void) {
 void nds_gpu_begin_frame(void) {
     s_nds_stats.last_frame_polys = s_nds_stats.poly_submitted;
     s_nds_stats.last_frame_dropped = s_nds_stats.poly_dropped_limit;
+#ifdef MML1_DEBUG_HUD
+    { extern u32 g_acc_drop; g_acc_drop += s_nds_stats.poly_dropped_limit; }
+#endif
     s_nds_stats.poly_submitted = 0;
     s_nds_stats.poly_dropped_limit = 0;
     s_nds_stats.vtx_submitted = 0;

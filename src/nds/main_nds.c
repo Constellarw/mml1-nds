@@ -36,6 +36,7 @@ extern void Game_run_frame_loop(void);
  * ticks a frame. Accumulated in 64 bits so the 32-bit counter's 128 s wrap does not matter. */
 #define NDS_TICKS_PER_VBLANK 560190u
 static u32 s_virt_vb;
+int nds_spu_cd_streaming(void);
 static u32 s_last_ticks;
 static uint64_t s_tick_acc;
 
@@ -97,7 +98,7 @@ static void on_game_vblank(u32 vblank) {
                 swiWaitForVBlank();
             }
             s_idle_ticks += cpuGetTiming() - t0;
-        } else if ((s32)(real - s_virt_vb) > NDS_VIRT_DEBT_MAX) {
+        } else if ((s32)(real - s_virt_vb) > NDS_VIRT_DEBT_MAX && !nds_spu_cd_streaming()) {
             s_virt_vb = real; /* too far behind (a long load): drop the debt rather than run fast later */
         }
     }
@@ -134,21 +135,23 @@ static void on_game_vblank(u32 vblank) {
 #if defined(MML1_DEBUG_HUD) && defined(MML1_AUTOPILOT)
             {
                 /* perf log for headless runs: one line per window, written to fat:/mml1/perf.txt once at 340 s */
-                static u16 pl[400][10];
+                static u16 pl[400][11];
+                extern u32 g_acc_drop;
                 static u32 pn, pdone;
                 if (pn < 400u) {
                     pl[pn][0] = (u16)s_fps10; pl[pn][1] = (u16)s_cpu100; pl[pn][2] = (u16)g.last_frame_polys; pl[pn][3] = (u16)(rv / 60u);
-                    { extern u32 g_acc_p4max,g_acc_p8max,g_acc_p4o,g_acc_p8o; pl[pn][4]=(u16)g_acc_p4max; pl[pn][5]=(u16)g_acc_p8max; pl[pn][6]=(u16)g_acc_p4o; pl[pn][7]=(u16)g_acc_p8o; { extern u32 g_acc_to,g_acc_smax; pl[pn][8]=(u16)g_acc_to; pl[pn][9]=(u16)g_acc_smax; g_acc_to=g_acc_smax=0; } g_acc_p4max=g_acc_p8max=g_acc_p4o=g_acc_p8o=0; }
+                    { extern u32 g_acc_p4max,g_acc_p8max,g_acc_p4o,g_acc_p8o; pl[pn][4]=(u16)g_acc_p4max; pl[pn][5]=(u16)g_acc_p8max; pl[pn][6]=(u16)g_acc_p4o; pl[pn][7]=(u16)g_acc_p8o; { extern u32 g_acc_to,g_acc_smax; pl[pn][8]=(u16)g_acc_to; pl[pn][9]=(u16)g_acc_smax; g_acc_to=g_acc_smax=0; } pl[pn][10]=(u16)(g_acc_drop > 65535u ? 65535u : g_acc_drop); g_acc_drop=0; g_acc_p4max=g_acc_p8max=g_acc_p4o=g_acc_p8o=0; }
                     pn++;
                 }
-                if (!pdone && rv >= 20400u) {
-                    { extern void nds_spu_klog_dump(const char *); nds_spu_klog_dump("fat:/mml1/kon.txt"); }
-                    FILE *pf = fopen("fat:/mml1/perf.txt", "w");
+                if ((!pdone && rv >= 20400u) || pn >= 400u) {
+                    if (!pdone) { extern void nds_spu_klog_dump(const char *); nds_spu_klog_dump("fat:/mml1/kon.txt"); }
+                    FILE *pf = fopen("fat:/mml1/perf.txt", pdone ? "a" : "w");
                     pdone = 1;
                     if (pf) {
-                        for (u32 i = 0; i < pn; i++) fprintf(pf, "%u %u %u %u %u %u %u %u %u %u\n", pl[i][3], pl[i][0], pl[i][1], pl[i][2], pl[i][4], pl[i][5], pl[i][6], pl[i][7], pl[i][8], pl[i][9]);
+                        for (u32 i = 0; i < pn; i++) fprintf(pf, "%u %u %u %u %u %u %u %u %u %u %u\n", pl[i][3], pl[i][0], pl[i][1], pl[i][2], pl[i][4], pl[i][5], pl[i][6], pl[i][7], pl[i][8], pl[i][9], pl[i][10]);
                         fclose(pf);
                     }
+                    pn = 0;
                 }
             }
 #endif
@@ -427,7 +430,8 @@ static void catch_up_clock(void) {
          * not then sit idle until the next real vblank */
         s32 debt = (s32)(real_vblanks() - s_virt_vb) - 1;
         if (debt > 0) {
-            if (debt > NDS_CATCHUP_MAX) debt = NDS_CATCHUP_MAX;
+            /* CD audio plays in real time: while it streams, the clock (which delivers its sectors) keeps up fully */
+            if (debt > NDS_CATCHUP_MAX && !nds_spu_cd_streaming()) debt = NDS_CATCHUP_MAX;
             pc_clock_advance((u32)debt * PC_CLOCK_VBLANK_TICKS);
         }
     }

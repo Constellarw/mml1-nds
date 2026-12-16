@@ -95,6 +95,11 @@ static u32 s_xa_w, s_xa_r, s_xa_rrem;
 static u8 s_xa_on;
 static u32 s_xa_rate = 37800u;
 static u32 s_xa_idle;
+/* a mono stream (left == right, e.g. dialogue) uses both rings as one ring of 2 x XA_RING samples played on both
+ * channels: twice the time buffered (866 ms at 18,900 Hz, lead 592 ms) for the same memory */
+static u8 s_xa_mono;
+#define XA_LEN (s_xa_mono ? 2u * XA_RING : XA_RING)
+#define XA_M ((s16 *)s_xa)
 u32 g_xa_starves;   /* debug: CD audio underruns (silence padded) */
 
 /* ---- sound RAM ------------------------------------------------------------------------------------------------- */
@@ -524,8 +529,12 @@ static void spu_tick(void) {
             if (s_xa_idle < TICK_HZ / 8u) g_xa_starves++;   /* data came in the last 125 ms: a real underrun */
             if ((s32)(s_xa_w - s_xa_r) < 0) s_xa_w = s_xa_r;
             while ((s32)(to - s_xa_w) > 0) {
-                s_xa[0][s_xa_w & (XA_RING - 1u)] = 0;
-                s_xa[1][s_xa_w & (XA_RING - 1u)] = 0;
+                if (s_xa_mono) {
+                    XA_M[s_xa_w & (2u * XA_RING - 1u)] = 0;
+                } else {
+                    s_xa[0][s_xa_w & (XA_RING - 1u)] = 0;
+                    s_xa[1][s_xa_w & (XA_RING - 1u)] = 0;
+                }
                 s_xa_w++;
             }
             DC_FlushRange(s_xa, sizeof(s_xa));
@@ -537,6 +546,7 @@ static void spu_tick(void) {
             s_xa_on = 0;
             s_xa_w = 0;     /* the next stream buffers from the ring origin again */
             s_xa_r = 0;
+            s_xa_mono = 0;
         }
     }
 }
@@ -795,37 +805,58 @@ static void xa_write(const s16 *lr, u32 frames, u32 rate) {
         soundSetFreq(VOICE_CHANNELS + 1, (u16)rate);
     }
     s_xa_rate = rate;
-    if (s_xa_on && (s32)(s_xa_w - s_xa_r) > (s32)(XA_RING - 512u)) {
+    if (!s_xa_on) {
+        /* buffering a new stream: mono while every frame so far has left == right */
+        int mono = 1;
+        for (u32 f = 0; f < frames && mono; f++) mono = lr[2 * f] == lr[2 * f + 1];
+        if (s_xa_w == 0) {
+            s_xa_mono = (u8)mono;
+        } else if (s_xa_mono && !mono) {
+            s_xa_mono = 0;
+            s_xa_w = 0;     /* restart the lead as stereo */
+        }
+    }
+    if (s_xa_on && (s32)(s_xa_w - s_xa_r) > (s32)(XA_LEN - 512u)) {
         leaveCriticalSection(ime);
         return;     /* far ahead of the player: drop */
     }
     if (s_xa_on && (s32)(s_xa_w - s_xa_r) < 0) s_xa_w = s_xa_r;
-    for (u32 f = 0; f < frames; f++) {
-        u32 k = s_xa_w & (XA_RING - 1u);
-        s_xa[0][k] = lr[2 * f];
-        s_xa[1][k] = lr[2 * f + 1];
-        s_xa_w++;
+    if (s_xa_mono) {
+        for (u32 f = 0; f < frames; f++) {
+            XA_M[s_xa_w & (2u * XA_RING - 1u)] = (s16)(((s32)lr[2 * f] + lr[2 * f + 1]) >> 1);
+            s_xa_w++;
+        }
+    } else {
+        for (u32 f = 0; f < frames; f++) {
+            u32 k = s_xa_w & (XA_RING - 1u);
+            s_xa[0][k] = lr[2 * f];
+            s_xa[1][k] = lr[2 * f + 1];
+            s_xa_w++;
+        }
     }
     s_xa_idle = 0;
     DC_FlushRange(s_xa, sizeof(s_xa));
-    if (!s_xa_on && s_xa_w >= XA_LEAD) {
+    if (!s_xa_on && s_xa_w >= (s_xa_mono ? 2u * XA_LEAD : XA_LEAD)) {
         s32 l = s_xa_vol_l < 0 ? 0 : s_xa_vol_l, r = s_xa_vol_r < 0 ? 0 : s_xa_vol_r;
-        u32 from = (s_xa_w - XA_LEAD) & (XA_RING - 1u);
+        u32 lead = s_xa_mono ? 2u * XA_LEAD : XA_LEAD;
+        u32 len = XA_LEN;
+        u32 from = (s_xa_w - lead) & (len - 1u);
         /* play from the oldest buffered sample: rotate it to the ring origin the channels start at (in place, by
          * three reversals, so no second ring-sized buffer is needed) */
-        for (int side = 0; side < 2; side++) {
-            xa_reverse(s_xa[side], 0, from);
-            xa_reverse(s_xa[side], from, XA_RING);
-            xa_reverse(s_xa[side], 0, XA_RING);
+        for (int side = 0; side < (s_xa_mono ? 1 : 2); side++) {
+            s16 *ring = s_xa_mono ? XA_M : s_xa[side];
+            xa_reverse(ring, 0, from);
+            xa_reverse(ring, from, len);
+            xa_reverse(ring, 0, len);
         }
-        s_xa_w = XA_LEAD;
+        s_xa_w = lead;
         s_xa_r = 0;
         s_xa_rrem = 0;
         DC_FlushRange(s_xa, sizeof(s_xa));
         s_xa_on = 1;
         leaveCriticalSection(ime);
-        soundPlaySampleChannel(VOICE_CHANNELS, s_xa[0], SoundFormat_16Bit, XA_RING * 2u, (u16)rate, xa_hw_vol(l), 0, true, 0);
-        soundPlaySampleChannel(VOICE_CHANNELS + 1, s_xa[1], SoundFormat_16Bit, XA_RING * 2u, (u16)rate, xa_hw_vol(r), 127, true, 0);
+        soundPlaySampleChannel(VOICE_CHANNELS, s_xa_mono ? XA_M : s_xa[0], SoundFormat_16Bit, len * 2u, (u16)rate, xa_hw_vol(l), 0, true, 0);
+        soundPlaySampleChannel(VOICE_CHANNELS + 1, s_xa_mono ? XA_M : s_xa[1], SoundFormat_16Bit, len * 2u, (u16)rate, xa_hw_vol(r), 127, true, 0);
         return;
     }
     leaveCriticalSection(ime);
@@ -874,6 +905,10 @@ unsigned pc_spu_cd_input(const int16_t *lr, unsigned frames, int16_t vol_l, int1
         soundSetVolume(VOICE_CHANNELS + 1, xa_hw_vol(r));
     }
     return frames;
+}
+
+int nds_spu_cd_streaming(void) {
+    return s_xa_on || s_xa_w != 0;
 }
 
 unsigned pc_spu_cd_queued(void) {
