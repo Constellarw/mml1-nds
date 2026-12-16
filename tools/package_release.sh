@@ -9,7 +9,7 @@ PKG="$OUT/mml1_nds_release"
 rm -rf "$PKG"
 mkdir -p "$PKG/mml1/ovl" "$PKG/ferramentas"
 cp "$BUILD/mml1_nds.nds" "$PKG/"
-cp "$BUILD"/sd_card/mml1/ovl/*.dsl "$PKG/mml1/ovl/"
+cp "$BUILD"/sd_card/mml1/ovl/*.dsl "$BUILD"/sd_card/mml1/ovl/*.fix "$PKG/mml1/ovl/"
 cp tools/pack_disc_nds.py "$PKG/ferramentas/"
 cp dist-docs/LEIAME.md "$PKG/LEIAME.md"
 if find "$PKG" \( -iname '*.pak' -o -iname '*.bin' -o -iname '*.cue' -o -iname '*.chd' -o -iname '*.mcd' \) | grep -q .; then

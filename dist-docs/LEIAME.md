@@ -9,7 +9,7 @@ Este pacote roda **Mega Man Legends (PS1, versão americana SLUS-00603)** no Nin
 
 ```
 mml1_nds.nds              o programa (vai na raiz do cartão ou em qualquer pasta)
-mml1/ovl/*.dsl            módulos do jogo (obrigatórios, na pasta mml1/ovl da raiz do cartão)
+mml1/ovl/*.dsl, *.fix     módulos do jogo (obrigatórios, na pasta mml1/ovl da raiz do cartão)
 ferramentas/pack_disc_nds.py   conversor do seu disco para o formato do DS
 LEIAME.md                 este arquivo
 ```
@@ -38,7 +38,7 @@ O cartão deve ficar assim (pasta `mml1` na **raiz** do cartão):
 ```
 /mml1_nds.nds
 /mml1/mml1_ds.pak        (ou /mml1/MML.bin)
-/mml1/ovl/*.dsl          (todos os 44 arquivos)
+/mml1/ovl/*.dsl e *.fix   (todos os 88 arquivos)
 /mml1/slot1.mcd          (criado automaticamente: seu memory card)
 ```
 
