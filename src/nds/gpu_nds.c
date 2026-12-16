@@ -270,7 +270,7 @@ static int quad_convex(const s16 *x, const s16 *y) {
  * of its place in the walk (next_poly_z), like every other primitive. Everything is scaled by 256 for precision. */
 typedef struct { uint32_t data[32]; uint32_t ctrl[32]; } NdsGteRegsN;
 extern NdsGteRegsN pc_gte;
-#define NMTX_RING 32u
+#define NMTX_RING 64u
 static s32 s_nmtx[NMTX_RING][14];   /* RT (9, 4.12), TR (3), H, OFX | OFY << 16 */
 static u32 s_nmtx_last = 0xFFFFFFFFu;
 static u32 s_nmtx_pending;           /* ring entries taken since the last OT walk */
@@ -355,6 +355,7 @@ void nds_native_face(const u32 *w) {
     int is_semi = (int)((w0 >> 21) & 1u);
     u16 clut = (u16)(w[1] >> 16), tpage = (u16)w[1];
     u32 kind = (w0 >> 15) & 3u;
+    int tri = kind == 2u || (kind == 3u && !((w0 >> 17) & 1u));
     u32 z2, z3;
     u8 u[4], v[4];
     s16 vx[4], vy[4], vz[4];
@@ -404,6 +405,18 @@ void nds_native_face(const u32 *w) {
         vx[1] = (s16)(w[4] >> 16); vy[1] = (s16)w[5]; vz[1] = (s16)(w[5] >> 16);
         vx[2] = (s16)w[6]; vy[2] = (s16)(w[6] >> 16); vz[2] = (s16)w[7];
         vx[3] = (s16)(w[7] >> 16); vy[3] = (s16)w[8]; vz[3] = (s16)(w[8] >> 16);
+    } else if (kind == 3u) {
+        /* jointed model block face (native_model_game.inc): uv halfwords of the record, the block's vertex table, the index word */
+        extern u8 g_arena[];
+        const u16 *uv = (const u16 *)(g_arena + (w[2] & 0xFFFFFCu));
+        const s16 *vt = (const s16 *)(g_arena + (w[3] & 0xFFFFFCu));
+        u32 idx = w[4];
+        for (k = 0; k < (tri ? 3u : 4u); k++) {
+            const s16 *e = vt + ((idx >> (8u * k)) & 0xFFu) * 4u;
+            vx[k] = e[0]; vy[k] = e[1]; vz[k] = e[2];
+        }
+        z2 = (u32)uv[0] | ((u32)uv[1] << 16);
+        z3 = (u32)uv[2] | (tri ? 0u : ((u32)uv[3] << 16));
     } else {
         /* terrain tile face (1 quad, 2 triangle): uv words in place, corners as x, z halfwords and one y */
         z2 = w[2]; z3 = w[8];
@@ -420,7 +433,7 @@ void nds_native_face(const u32 *w) {
     {
         u8 umax = 0, vmin = 255, vmax = 0;
         int voff = 0, semi = 1;
-        for (k = 0; k < (kind == 2u ? 3u : 4u); k++) {
+        for (k = 0; k < (tri ? 3u : 4u); k++) {
             if (u[k] > umax) umax = u[k];
             if (v[k] < vmin) vmin = v[k];
             if (v[k] > vmax) vmax = v[k];
@@ -461,13 +474,13 @@ void nds_native_face(const u32 *w) {
     native_load_matrix(m16);
     s_native_mv = 1;
     glPolyFmt(poly_alpha | POLY_CULL_NONE | POLY_ID(is_semi ? 1 : 0) | POLY_DEPTH_TEST_LESS | POLY_MODULATION);
-    glBegin(kind == 2u ? GL_TRIANGLES : GL_QUADS);
+    glBegin(tri ? GL_TRIANGLES : GL_QUADS);
     glColor3b(cr, cg, cb);
     {
         static const u8 order[4] = {0, 1, 3, 2};
         static const u8 order3[3] = {0, 1, 2};
-        const u8 *ord = kind == 2u ? order3 : order;
-        for (k = 0; k < (kind == 2u ? 3u : 4u); k++) {
+        const u8 *ord = tri ? order3 : order;
+        for (k = 0; k < (tri ? 3u : 4u); k++) {
             u32 vi = ord[k];
             glTexCoord2t16(inttot16(u[vi]), inttot16(v[vi]));
             glVertex3v16(vx[vi], vy[vi], vz[vi]);
@@ -1490,7 +1503,7 @@ ITCM_CODE u32 __wrap_gpu_walk_ot(const u32 *ot) {
                 return __real_gpu_walk_ot(ot);
             }
             const u32 *pw = (const u32 *)(g_arena + off) + 1;
-            if (len == 9u && (pw[0] >> 28) == 0xFu) {
+            if ((len == 9u || len == 7u) && (pw[0] >> 28) == 0xFu) {
                 nds_native_face(pw);
             } else {
                 (void)gpu_soft_gp0(pw, len);

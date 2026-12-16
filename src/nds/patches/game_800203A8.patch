@@ -95,3 +95,19 @@
      s32 pad[2]; /* never used: the frame's two words at sp+0x10 / sp+0x14 (the frame-pad device above) */
      s32 clip_area, depth_or_sz0, corner_or_sz1, uv_or_sz2, uv_or_sz3; /* NCLIP's result and SZ0..SZ3 (depth_or_sz0 then the depth; corner_or_sz1 first holds each corner word, uv_or_sz2 / uv_or_sz3 last the uv words) */
      u32 word1 = ((u32 *)pair)[1]; /* the face list word; then the clut / tpage word; then, ahead of the loop, the link mask (one register in the asm) */
+@@ -4261,7 +4306,15 @@
+ /* m7-fablepass9 (FUNCTIONAL before): each GTE sequence is one statement of gte.h (the three-vertex load, the commands with their load
+  * delay, the three screen stores), as the original's inline sequences. Equivalence test kept: src/pc/functest/Model_draw_jointed_block.c. */
+ /* FAKEMATCH(ps1-split, edited body): the record's four vertex numbers are read as one word and each primitive's colour / code word, texture words and fourth screen word are stored whole (one lw, one sw each), through PS1_GET_BYTE_QUAD_WORD, PS1_SET_BYTE_QUAD_WORD, PS1_SET_BYTE_BYTE_HALF_WORD, PS1_SET_HALF_PAIR_WORD, PS1_SET_TAG_WORD and the scratchpad words through PS1_GET_SCRATCH_WORD / PS1_SET_SCRATCH_WORD (the access-width rulings of 2026-11-08 and 2026-11-19, R1) */
++#ifdef NDS_NATIVE_MAP
++#include "native_model_game.inc"
++#endif
+ void Model_draw_jointed_block(ModelHead *head) {
++#ifdef NDS_NATIVE_MAP
++    if (nds_native_block(head)) {
++        return;
++    }
++#endif
+     u32 addr_mask = PSX_TAG_ADDR_MASK; /* the link mask, in a register of its own ahead of the loops in the asm (not `const`: cc1 folds it back into each use) */
+     u32 *sxy = MEMMAP_PTR(SCRATCHPAD(0x100));
+     u16 *sz = MEMMAP_PTR(SCRATCHPAD(0x300));
