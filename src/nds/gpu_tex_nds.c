@@ -41,6 +41,7 @@ typedef struct {
     u32 gen;
     u32 age;
     u32 frame;
+    u32 cons_frame; /* last frame a consolidation of this page into one hull entry was tried from this entry */
 } TexSlot;
 
 typedef struct {
@@ -766,6 +767,7 @@ static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 *got_vh) {
     u32 gen = tp == 3u ? page_gen(cx, cy, 1u) + clut_gen(clut, 16u) * 7u : page_gen(cx, cy, tp == 1u ? 2u : n);
     u32 i, best, hit = 0xFFFFFFFFu, hit_units = 0;
     u32 lo = (u32)(vh >> 3), hi = (u32)(vh & 7u);
+    u32 clo = lo, chi = hi, cn = 0;
 
     for (i = 0; i < SLOTS_PER_HALF; i++) {
         TexSlot *e = &ts[i];
@@ -781,10 +783,31 @@ static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 *got_vh) {
                 hit_units = e->nslots;
             }
         }
+        if (e->nw == nw && s_frame - e->frame <= PAGE_HULL_FRAMES) {
+            if ((u32)(e->vh >> 3) < clo) clo = (u32)(e->vh >> 3);
+            if ((u32)(e->vh & 7u) > chi) chi = (u32)(e->vh & 7u);
+            cn++;
+        }
         if (e->nw == nw && e->frame != s_frame && s_frame - e->frame <= PAGE_HULL_FRAMES) {
             if ((u32)(e->vh >> 3) < lo) lo = (u32)(e->vh >> 3);
             if ((u32)(e->vh & 7u) > hi) hi = (u32)(e->vh & 7u);
         }
+    }
+    if (hit != 0xFFFFFFFFu && cn >= 2u && ts[hit].cons_frame != s_frame &&
+        ((u32)(ts[hit].vh >> 3) > clo || (u32)(ts[hit].vh & 7u) < chi)) {
+        /* the page is in use as several overlapping band ranges (each request hits its own fragment, so no hull is
+         * ever made and the fragments hold up to 1.5x the units of the page's extent: 63 units for a 41-unit busy
+         * ruin frame, and the late polygons -- Mega Man, the HUD, dialogue glyphs -- were dropped). Make one entry for
+         * the hull now; later requests pick it as the widest cover and the fragments age out. */
+        u8 cvh = (u8)((clo << 3) | chi);
+        ts[hit].cons_frame = s_frame;
+        best = alloc_units(rows_units * (chi - clo + 1u), cx, cy, tp, nw, cvh, clut, gen);
+        if (best != 0xFFFFFFFFu) {
+            ts[best].cons_frame = s_frame;
+            *got_vh = cvh;
+            return (int)best;
+        }
+        s_frame_tex_overflow--;
     }
     if (hit != 0xFFFFFFFFu) {
         TexSlot *e = &ts[hit];
