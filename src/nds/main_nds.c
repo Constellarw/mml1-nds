@@ -37,6 +37,7 @@ extern void Game_run_frame_loop(void);
 #define NDS_TICKS_PER_VBLANK 560190u
 static u32 s_virt_vb;
 volatile u32 g_dbg_virt, g_dbg_real;
+u32 g_dlg_dbg, g_aa_calls;
 int nds_spu_cd_streaming(void);
 static u32 s_last_ticks;
 static uint64_t s_tick_acc;
@@ -75,6 +76,10 @@ static void on_pads_update(void) {
 #define NDS_VIRT_DEBT_MAX 30
 #endif
 extern u32 g_xa_starves;
+#ifndef NDS_XA_LOAD_CATCHUP
+#define NDS_XA_LOAD_CATCHUP 1
+#endif
+static int s_in_catchup;
 static void on_game_vblank(u32 vblank) {
     static u32 s_vb_count = 0;
     static int s_prev_sel_b = 0;
@@ -104,6 +109,18 @@ static void on_game_vblank(u32 vblank) {
         } else if ((s32)(real - s_virt_vb) > NDS_VIRT_DEBT_MAX && !nds_spu_cd_streaming()) {
             s_virt_vb = real; /* too far behind (a long load): drop the debt rather than run fast later */
         }
+#if NDS_XA_LOAD_CATCHUP
+        else if (nds_spu_cd_streaming() && (s32)(real - s_virt_vb) > 3 && !s_in_catchup) {
+            /* CD audio streams while the game loads without waiting on a frame (the clock then moves only by the PS1 cost
+             * of the work, about half of real time on the DS): move it on to real time from here, so the drive keeps
+             * delivering the stream's sectors (the 23-25 s underruns after the title) */
+            u32 d = real - s_virt_vb - 1u;
+            if (d > 10u) d = 10u;
+            s_in_catchup = 1;
+            pc_clock_advance(d * PC_CLOCK_VBLANK_TICKS);
+            s_in_catchup = 0;
+        }
+#endif
     }
 
     {
@@ -143,7 +160,11 @@ static void on_game_vblank(u32 vblank) {
                 static u32 pn, pdone;
                 if (pn < 400u) {
                     pl[pn][0] = (u16)s_fps10; pl[pn][1] = (u16)s_cpu100; pl[pn][2] = (u16)g.last_frame_polys; pl[pn][3] = (u16)(rv / 60u);
-                    { extern u32 g_acc_p4max,g_acc_p8max,g_acc_p4o,g_acc_p8o; pl[pn][4]=(u16)g_acc_p4max; pl[pn][5]=(u16)g_acc_p8max; pl[pn][6]=(u16)g_acc_p4o; pl[pn][7]=(u16)g_acc_p8o; { extern u32 g_acc_to,g_acc_smax; pl[pn][8]=(u16)g_acc_to; pl[pn][9]=(u16)g_acc_smax; g_acc_to=g_acc_smax=0; } { extern u32 g_skipped_frames; static u32 sk0; if (g_skipped_frames != sk0) pl[pn][9] = (u16)(s_fps10 + (g_skipped_frames - sk0) * 598u / d); sk0 = g_skipped_frames; } pl[pn][10]=(u16)(g_acc_drop > 65535u ? 65535u : g_acc_drop); g_acc_drop=0; { static u32 xs0; pl[pn][11]=(u16)(g_xa_starves - xs0); xs0 = g_xa_starves; } g_acc_p4max=g_acc_p8max=g_acc_p4o=g_acc_p8o=0; }
+                    { extern u32 g_acc_p4max,g_acc_p8max,g_acc_p4o,g_acc_p8o; pl[pn][4]=(u16)g_acc_p4max; pl[pn][5]=(u16)g_acc_p8max; pl[pn][6]=(u16)g_acc_p4o; pl[pn][7]=(u16)g_acc_p8o; { extern u32 g_acc_to,g_acc_smax; pl[pn][8]=(u16)g_acc_to; pl[pn][9]=(u16)g_acc_smax; g_acc_to=g_acc_smax=0; }
+#ifdef NDS_DLG_DEBUG
+                    { extern u32 g_dlg_dbg, g_aa_calls; pl[pn][8] = (u16)g_dlg_dbg; pl[pn][9] = (u16)(g_aa_calls > 65535u ? 65535u : g_aa_calls); g_dlg_dbg = 0; g_aa_calls = 0; }
+#endif
+ { extern u32 g_skipped_frames; static u32 sk0; if (g_skipped_frames != sk0) pl[pn][9] = (u16)(s_fps10 + (g_skipped_frames - sk0) * 598u / d); sk0 = g_skipped_frames; } pl[pn][10]=(u16)(g_acc_drop > 65535u ? 65535u : g_acc_drop); g_acc_drop=0; { static u32 xs0; pl[pn][11]=(u16)(g_xa_starves - xs0); xs0 = g_xa_starves; } g_acc_p4max=g_acc_p8max=g_acc_p4o=g_acc_p8o=0; }
                     pn++;
                 }
                 if ((!pdone && rv >= 20400u) || pn >= 400u) {

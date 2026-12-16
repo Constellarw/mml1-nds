@@ -686,7 +686,7 @@ static void submit_polygon(const u32 *words, u32 cmd) {
 }
 
 #if NDS_SPRITE_AA
-/* Only glyphs drawn in a frame whose dialogue box (an untextured subtractive rect at least 64 x 16; the map box is about 37 x 32) came before them get
+/* Only glyphs drawn in a frame whose dialogue box (an untextured subtractive rect 64-255 x 16-127: the map box is about 37 x 32, and a full-screen darkening rect is not one) came before them get
  * the pass: on the HUD gauge and digits it cost 2 fps in the corridor (15.95 vs 18.02), though it added about one polygon
  * per frame there (an extra translucent quad or the depth step it shifted; the cause is not understood). */
 static u32 s_dlg_frame = 0xFFFFFFFFu;
@@ -812,7 +812,11 @@ static void submit_rect(const u32 *words, u32 cmd) {
                 g = 0;
                 b = 0;
 #if NDS_SPRITE_AA
-                if (w >= 64 && h >= 16) s_dlg_frame = s_nds_stats.frame_count;   /* the dialogue box */
+                { if (w >= 64 && w < 256 && h >= 16 && h < 128) s_dlg_frame = s_nds_stats.frame_count;
+#ifdef NDS_DLG_DEBUG
+                  { extern u32 g_dlg_dbg; g_dlg_dbg = ((u32)w << 8) | (u32)(h & 255); }
+#endif
+                }   /* the dialogue box */
 #endif
                 a = (u32)(maxc >> 3);
                 if (a == 0u) a = 1u;
@@ -876,6 +880,9 @@ static void submit_rect(const u32 *words, u32 cmd) {
     glEnd();
 
 #if NDS_SPRITE_AA
+#ifdef NDS_DLG_DEBUG
+    if (is_textured && poly_alpha == POLY_ALPHA(31) && w <= 16 && h <= 16) { extern u32 g_aa_calls; if (s_dlg_frame == s_nds_stats.frame_count) g_aa_calls++; }
+#endif
     if (is_textured && poly_alpha == POLY_ALPHA(31) && w <= 16 && h <= 16 && s_dlg_frame == s_nds_stats.frame_count) sprite_aa_pass(x, y, z, w, h, u0, v0, r, g, b);
 #endif
 
