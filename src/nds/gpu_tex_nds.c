@@ -695,7 +695,6 @@ static u32 alloc_units(u32 units, u8 cx, u8 cy, u8 tp, u8 nw, u8 vh, u16 clut, u
     }
     if (best == 0xFFFFFFFFu) {
         s_frame_tex_overflow++;
-        s_last_over_frame = s_frame;
         return best;
     }
     for (i = best; i < best + units; i++) {
@@ -840,6 +839,7 @@ static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 *got_vh) {
         }
     }
     if (best == 0xFFFFFFFFu) {
+        s_last_over_frame = s_frame;   /* a real drop (not a failed consolidation attempt, which must not re-arm it) */
         return -1;
     }
     *got_vh = vh;
