@@ -151,3 +151,11 @@ Screens at 300 s match the old build. NATIVE_MAP=0 builds the old path.
   position load per native face. Forest 15.33 -> 15.75 but corridor 17.86 -> 16.06 (the push/pop and mode
   switches around every run of native faces between 2D primitives cost more than the loads), and the player
   shading came out lighter in the forest shot; not worth it as is.
+
+- Long run (55 min, release defaults + HUD, autopilot ruin -> boss -> Flutter -> Cardon Forest -> Support Car):
+  no hang to the end. Free heap 104K ruin, 71K corridor, 120K boss, 75K outside the Flutter, 49K at the Support
+  Car menu (reached at ~32 min, held at 49K for the remaining 23 min with frames still advancing).
+- Depth-buffer lever measured before building it: a probe build that reloads the native position matrix only when
+  the camera/model base changes (the saving the hardware-depth path would give; depth deliberately wrong) is
+  corridor 18.04 -> 18.38 and forest 15.60 -> 16.15 fps (60-340 s windows). That is the ceiling of the lever, well
+  under the 1.5 fps bar, before paying for OT-slot tracking and 2D-primitive depth mapping, so it was not built.
