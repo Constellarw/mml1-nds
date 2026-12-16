@@ -86,9 +86,23 @@ ARM_HOT_OBJS := $(BUILD)/obj/src/nds/gte_nds.o $(BUILD)/obj/src/nds/gpu_nds.o $(
 	$(BUILD)/obj/upstream/mml1/src/main/game_800203A8.o
 $(ARM_HOT_OBJS): NDS_MODE_CFLAGS := -marm
 INLINE_PS1PTR ?= 0
+NATIVE_MAP ?= 1
 # game sources: small fixed-size memcpy as word copies (src/nds/include/nds_game_prelude.h)
-$(MAIN_OBJS) $(ALL_OVL_OBJS): NDS_EXTRA_CFLAGS := -include src/nds/include/nds_game_prelude.h $(if $(filter 1,$(INLINE_PS1PTR)),-DNDS_INLINE_PS1PTR)
+$(MAIN_OBJS) $(ALL_OVL_OBJS): NDS_EXTRA_CFLAGS := -include src/nds/include/nds_game_prelude.h $(if $(filter 1,$(INLINE_PS1PTR)),-DNDS_INLINE_PS1PTR) $(if $(filter 1,$(NATIVE_MAP)),-DNDS_NATIVE_MAP)
 $(MAIN_OBJS) $(ALL_OVL_OBJS): src/nds/include/nds_game_prelude.h
+
+
+# Native DS draw paths hooked into upstream game files: the submodule stays untouched; a patched copy is compiled.
+PATCHED_DIR := $(BUILD)/patched
+GAME_PATCHES := $(wildcard src/nds/patches/*.patch)
+$(PATCHED_DIR)/%.c: upstream/mml1/src/main/%.c src/nds/patches/%.patch
+	@mkdir -p $(dir $@)
+	cp $< $@
+	patch -s --no-backup-if-mismatch $@ src/nds/patches/$*.patch
+$(foreach p,$(GAME_PATCHES),$(eval $(BUILD)/obj/upstream/mml1/src/main/$(basename $(notdir $(p))).o: $(PATCHED_DIR)/$(basename $(notdir $(p))).c $(wildcard src/nds/native/*.inc)))
+$(patsubst src/nds/patches/%.patch,$(BUILD)/obj/upstream/mml1/src/main/%.o,$(GAME_PATCHES)): $(BUILD)/obj/upstream/mml1/src/main/%.o:
+	@mkdir -p $(dir $@)
+	$(CC) $(NDS_EXTRA_CFLAGS) $(NDS_CFLAGS) $(NDS_MODE_CFLAGS) -iquote upstream/mml1/src/main -iquote src/nds/native -c $(PATCHED_DIR)/$*.c -o $@
 
 # libsnd HLE: the upstream sources with DS-sized tables (tools/patch_snd_nds.py)
 $(BUILD)/snd/%.c: upstream/mml1/src/pc/psyq/%.c tools/patch_snd_nds.py

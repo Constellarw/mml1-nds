@@ -261,9 +261,190 @@ static int quad_convex(const s16 *x, const s16 *y) {
     return pos == 4 || neg == 4;
 }
 
+
+/* ---- native map faces (see nds_native_entry_mode2 in game_800203A8.c) -------------------------------------------
+ * The game side snapshots the GTE camera (RT, TR, H, OFX, OFY) into a ring and writes packets 0xF....... holding a
+ * face's 16-bit world corners. Here each such face is drawn with the geometry engine: the position matrix maps a world
+ * corner straight to the clip space of the orthographic projection the 2D primitives use (projection * matrix gives
+ * the GTE's perspective: sx = OFX + H * x / z), with the depth column set so the whole face lands at the painter depth
+ * of its place in the walk (next_poly_z), like every other primitive. Everything is scaled by 256 for precision. */
+typedef struct { uint32_t data[32]; uint32_t ctrl[32]; } NdsGteRegsN;
+extern NdsGteRegsN pc_gte;
+#define NMTX_RING 64u
+static s32 s_nmtx[NMTX_RING][14];   /* RT (9, 4.12), TR (3), H, OFX | OFY << 16 */
+static u32 s_nmtx_last = 0xFFFFFFFFu;
+const s32 *nds_native_mtx_cur;
+static int s_native_mv;              /* the position matrix is not the identity */
+static s32 s_nbase[4][4];
+static u32 s_nbase_key = 0xFFFFFFFFu;
+u32 g_native_faces;
+
+int nds_native_mtx_snapshot(void) {
+    s32 t[14];
+    const uint32_t *c = pc_gte.ctrl;
+    t[0] = (s16)c[0]; t[1] = (s16)(c[0] >> 16); t[2] = (s16)c[1];
+    t[3] = (s16)(c[1] >> 16); t[4] = (s16)c[2]; t[5] = (s16)(c[2] >> 16);
+    t[6] = (s16)c[3]; t[7] = (s16)(c[3] >> 16); t[8] = (s16)c[4];
+    t[9] = (s32)c[5]; t[10] = (s32)c[6]; t[11] = (s32)c[7];
+    t[12] = (s32)(c[26] & 0xFFFFu);
+    t[13] = (s32)(((u32)(c[24] >> 16) & 0xFFFFu) | ((c[25] >> 16) << 16));
+    for (int k = 0; k < 9; k++) {
+        if (t[k] > 0x4000 || t[k] < -0x4000) return -1;
+    }
+    for (int k = 9; k < 12; k++) {
+        if (t[k] > 0x100000 || t[k] < -0x100000) return -1;
+    }
+    if (s_nmtx_last != 0xFFFFFFFFu && memcmp(s_nmtx[s_nmtx_last], t, sizeof(t)) == 0) {
+        nds_native_mtx_cur = s_nmtx[s_nmtx_last];
+        return (int)s_nmtx_last;
+    }
+    s_nmtx_last = (s_nmtx_last + 1u) & (NMTX_RING - 1u);
+    memcpy(s_nmtx[s_nmtx_last], t, sizeof(t));
+    nds_native_mtx_cur = s_nmtx[s_nmtx_last];
+    if (s_nbase_key >> 24 == s_nmtx_last) s_nbase_key = 0xFFFFFFFFu;
+    return (int)s_nmtx_last;
+}
+
+static inline void native_restore(void) {
+    if (s_native_mv) {
+        s_native_mv = 0;
+        if (gxq_queueing(1u)) {
+            s_gxq[s_gxq_n++] = 0x15u;
+        } else {
+            *(vu32 *)0x04000454u = 0;
+        }
+    }
+}
+
+static void native_load_matrix(const s32 *m16) {
+    if (gxq_queueing(17u)) {
+        s_gxq[s_gxq_n++] = 0x16u;
+        for (int k = 0; k < 16; k++) s_gxq[s_gxq_n++] = (u32)m16[k];
+        return;
+    }
+    for (int k = 0; k < 16; k++) *(vu32 *)0x04000458u = (u32)m16[k];
+}
+
+void nds_native_face(const u32 *w) {
+    u32 w0 = w[0];
+    u32 mi = (w0 >> 22) & 63u;
+    int is_semi = (int)((w0 >> 21) & 1u);
+    u16 clut = (u16)(w[1] >> 16), tpage = (u16)w[1];
+    extern u8 g_arena[];
+    const u32 *col = (const u32 *)(g_arena + (w[2] & 0xFFFFFFu));
+    u32 z2 = col[0], z3 = col[1];
+    u8 u[4], v[4];
+    s16 vx[4], vy[4], vz[4];
+    u8 cr, cg, cb;
+    u32 poly_alpha = is_semi ? POLY_ALPHA(16) : POLY_ALPHA(31);
+    int tex_alpha = 0;
+    s32 m16[16];
+    s16 zp;
+    u32 k;
+
+    if (!s_in_frame) return;
+    if (s_nds_stats.poly_submitted + 1u >= NDS_MAX_POLYS || s_nds_stats.vtx_submitted + 6u >= NDS_MAX_VERTS) {
+        s_nds_stats.poly_dropped_limit++;
+        return;
+    }
+    {
+        u32 key = (mi << 24) ^ (((u32)(u16)(s_ofs_x - s_fb_x)) << 12) ^ (u32)(u16)(s_ofs_y - s_fb_y);
+        if (key != s_nbase_key) {
+            const s32 *m = s_nmtx[mi];
+            s32 hh = m[12];
+            s32 cx = (s32)(s16)(m[13] & 0xFFFF) + s_ofs_x - s_fb_x;
+            s32 cy = (s32)(s16)((u32)m[13] >> 16) + s_ofs_y - s_fb_y;
+            for (int i = 0; i < 3; i++) {
+                s_nbase[i][0] = hh * m[i] + cx * m[6 + i];
+                s_nbase[i][1] = hh * m[3 + i] + cy * m[6 + i];
+                s_nbase[i][3] = m[6 + i] << 8;
+            }
+            s_nbase[3][0] = hh * m[9] + cx * m[11];
+            s_nbase[3][1] = hh * m[10] + cy * m[11];
+            s_nbase[3][3] = m[11] << 8;
+            s_nbase_key = key;
+        }
+    }
+    zp = next_poly_z();
+    for (int i = 0; i < 4; i++) {
+        m16[i * 4 + 0] = s_nbase[i][0];
+        m16[i * 4 + 1] = s_nbase[i][1];
+        m16[i * 4 + 2] = (s32)(((s64)s_nbase[i][3] * zp) >> 12);
+        m16[i * 4 + 3] = s_nbase[i][3];
+    }
+    u[0] = (u8)z2; v[0] = (u8)(z2 >> 8); u[1] = (u8)(z2 >> 16); v[1] = (u8)(z2 >> 24);
+    u[2] = (u8)z3; v[2] = (u8)(z3 >> 8); u[3] = (u8)(z3 >> 16); v[3] = (u8)(z3 >> 24);
+    vx[0] = (s16)w[3]; vy[0] = (s16)(w[3] >> 16); vz[0] = (s16)w[4];
+    vx[1] = (s16)(w[4] >> 16); vy[1] = (s16)w[5]; vz[1] = (s16)(w[5] >> 16);
+    vx[2] = (s16)w[6]; vy[2] = (s16)(w[6] >> 16); vz[2] = (s16)w[7];
+    vx[3] = (s16)(w[7] >> 16); vy[3] = (s16)w[8]; vz[3] = (s16)(w[8] >> 16);
+    s_tpage_word = tpage;
+    s_env.e[0] = (0xE1u << 24) | ((u32)tpage & 0x9FFu);
+    {
+        u8 umax = 0, vmin = 255, vmax = 0;
+        int voff = 0, semi = 1;
+        for (k = 0; k < 4u; k++) {
+            if (u[k] > umax) umax = u[k];
+            if (v[k] < vmin) vmin = v[k];
+            if (v[k] > vmax) vmax = v[k];
+        }
+        if (!ntex_bind(tpage, clut, umax, vmin, vmax, is_semi && (((tpage >> 5) & 1u) != 0u), s_env.e[1], &voff, &semi)) {
+            s_nds_stats.poly_dropped_limit++;
+            return;
+        }
+        if (voff) {
+            for (k = 0; k < 4u; k++) v[k] = (u8)(v[k] - voff);
+        }
+        if (is_semi && !semi) {
+            is_semi = 0;
+            poly_alpha = POLY_ALPHA(31);
+        } else if (is_semi) {
+            tex_alpha = semi == 2;
+        }
+    }
+    {
+        u32 r5 = w0 & 31u, g5 = (w0 >> 5) & 31u, b5 = (w0 >> 10) & 31u;
+        cr = mod_color((u8)((r5 << 3) | (r5 >> 2)), 1, 0);
+        cg = mod_color((u8)((g5 << 3) | (g5 >> 2)), 1, 0);
+        cb = mod_color((u8)((b5 << 3) | (b5 >> 2)), 1, 0);
+    }
+    if (is_semi && tex_alpha) {
+        poly_alpha = ((((u32)tpage >> 5) & 3u) == 3u) ? POLY_ALPHA(12) : POLY_ALPHA(31);
+    } else if (is_semi) {
+        u32 abr = ((u32)tpage >> 5) & 3u;
+        if (abr == 1u) {
+            poly_alpha = POLY_ALPHA(10);
+        } else if (abr == 2u) {
+            cr = cg = cb = 0;
+            poly_alpha = POLY_ALPHA(10);
+        } else if (abr == 3u) {
+            poly_alpha = POLY_ALPHA(6);
+        }
+    }
+    native_load_matrix(m16);
+    s_native_mv = 1;
+    glPolyFmt(poly_alpha | POLY_CULL_NONE | POLY_ID(is_semi ? 1 : 0) | POLY_DEPTH_TEST_LESS | POLY_MODULATION);
+    glBegin(GL_QUADS);
+    glColor3b(cr, cg, cb);
+    {
+        static const u8 order[4] = {0, 1, 3, 2};
+        for (k = 0; k < 4u; k++) {
+            u32 vi = order[k];
+            glTexCoord2t16(inttot16(u[vi]), inttot16(v[vi]));
+            glVertex3v16(vx[vi], vy[vi], vz[vi]);
+        }
+    }
+    s_nds_stats.vtx_submitted += 4u;
+    s_nds_stats.quads_count++;
+    s_nds_stats.poly_submitted++;
+    s_frame_dirty = 1;
+    g_native_faces++;
+}
+
 u32 g_dbg_semi[8], g_dbg_semi_last[8];   /* debug: textured semi polygons this frame by blend mode (0-3), opaque-demoted (4), 15bpp (5), untextured semi (6) */
 
 static void submit_polygon(const u32 *words, u32 cmd) {
+    native_restore();
     int is_quad = ((cmd >> 3) & 1u) != 0u;
     int is_gouraud = ((cmd >> 4) & 1u) != 0u;
     int is_textured = ((cmd >> 2) & 1u) != 0u;
@@ -420,6 +601,7 @@ static void submit_polygon(const u32 *words, u32 cmd) {
 }
 
 static void submit_rect(const u32 *words, u32 cmd) {
+    native_restore();
     int is_textured = ((cmd >> 2) & 1u) != 0u;
     int is_semi = ((cmd >> 1) & 1u) != 0u;
     int is_raw = (cmd & 1u) != 0u;
@@ -559,6 +741,7 @@ static void submit_rect(const u32 *words, u32 cmd) {
 }
 
 static void submit_fill(u16 fx, u16 fy, u16 fw, u16 fh, u32 rgb) {
+    native_restore();
     s16 z;
     s32 x0 = (s32)fx - s_fb_x, y0 = (s32)fy - s_fb_y;
     s32 x1 = x0 + fw, y1 = y0 + fh;
@@ -582,6 +765,7 @@ static void submit_fill(u16 fx, u16 fy, u16 fw, u16 fh, u32 rgb) {
 }
 
 static void submit_line_seg(s16 x0, s16 y0, u32 c0, s16 x1, s16 y1, u32 c1, int is_semi) {
+    native_restore();
     s16 z;
     if (!s_in_frame || s_nds_stats.poly_submitted >= NDS_MAX_POLYS || s_nds_stats.vtx_submitted + 3u >= NDS_MAX_VERTS) {
         return;
@@ -701,6 +885,7 @@ void nds_gpu_end_frame(void) {
     }
     memcpy(g_dbg_semi_last, g_dbg_semi, sizeof(g_dbg_semi));
     memset(g_dbg_semi, 0, sizeof(g_dbg_semi));
+    native_restore();
     ntex_before_flush();
     glClearColor((uint8_t)(s_clear_r >> 3), (uint8_t)(s_clear_g >> 3), (uint8_t)(s_clear_b >> 3), 31);
     gxq_finish();
@@ -1264,7 +1449,12 @@ ITCM_CODE u32 __wrap_gpu_walk_ot(const u32 *ot) {
             if (off + 4u + 4u * len > size) {
                 return __real_gpu_walk_ot(ot);
             }
-            (void)gpu_soft_gp0((const u32 *)(g_arena + off) + 1, len);
+            const u32 *pw = (const u32 *)(g_arena + off) + 1;
+            if (len == 9u && (pw[0] >> 28) == 0xFu) {
+                nds_native_face(pw);
+            } else {
+                (void)gpu_soft_gp0(pw, len);
+            }
             delivered++;
         }
         if (next == 0xFFFFFFu) {

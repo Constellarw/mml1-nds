@@ -1,0 +1,33 @@
+diff --git a/src/main/game_800203A8.c b/src/main/game_800203A8.c
+index b27d4a4..3ae426e 100644
+--- a/src/main/game_800203A8.c
++++ b/src/main/game_800203A8.c
+@@ -2726,8 +2726,16 @@ void Model_draw_block_mode2(u8 *block, s32 depth) {
+  * still runs culling. The PS1 code would then link through address 1 (0x80026184) or hand slot 1 to Model_split_quad (scratch 0x13C, 0x800260F4): an address
+  * error, which the game's data never causes. The PC build skips those two steps of such a face (PC_HOOK(model_chain_no_head), include/pc_hooks.h). */
+ /* FAKEMATCH(frame-pad, edited body): pad[0..1] are never used: they give the frame's two empty words at sp+0x10 / sp+0x14, which Model_split_quad (this file) has live at the same offsets in its own frame */
++#ifdef NDS_NATIVE_MAP
++int nds_native_entry_mode2(u8 *pair);
++#endif
+ void Model_draw_entry_mode2(u8 *pair) {
+     QuadWork *wk = SPAD(0x100); /* the asm's base register s0 */
++#ifdef NDS_NATIVE_MAP
++    if (nds_native_entry_mode2(pair)) {
++        return;
++    }
++#endif
+     s32 pad[2]; /* never used: the frame's two words at sp+0x10 / sp+0x14 (the frame-pad device above) */
+     s32 opz, z0, z1, z2, z3; /* NCLIP's result and SZ0..SZ3 (z0 then the depth; z1 first holds each corner word, z2 / z3 last the uv words) */
+     u32 w1 = ((u32 *)pair)[1]; /* the face list word; then the clut / tpage word; then, ahead of the loop, the link mask (one register in the asm) */
+@@ -2981,6 +2989,11 @@ void Model_draw_entry_mode2(u8 *pair) {
+         col += 2;
+     }
+ }
++
++#ifdef NDS_NATIVE_MAP
++#include "native_map_game.inc"
++#endif
++
+ #undef FL_BIT
+ #undef SHL
+ #undef UB

@@ -76,3 +76,10 @@ Apple Market not reached (the press route ends at the landing; walking there bli
 Save/load on the final build: saved on 6c827d9 at the Support Car (Talk to Data > Save > card 1 > slot 1, "Cardon Forest
 00:14:34"), then a fresh SD with the release build (same commit) and that slot1.mcd: Continue > card 1 > slot 1 loaded
 Cardon Forest and the player runs under control.
+## Native map renderer, 2026-12-16 (owner approved native draw paths)
+Step 1, mode-2 map model faces (first ruin walls/floors): Model_draw_entry_mode2 transforms the corners natively (GTE
+camera snapshot), keeps the original cull/fog/depth-cue/ordering-table decisions, and writes a native 0x28-byte packet
+with the 16-bit world corners; gpu_nds.c draws it with a 4x4 position matrix (hardware perspective, clipping and
+perspective-correct texturing) at the painter depth of its walk position. No 3x3 split of near faces any more.
+Ruin corridor (ctl.press, 272-340 s): 11.8 fps / 5.11 vb/f / 497 polys (6c827d9) -> 13.9 fps / 4.24 vb/f / 413 polys.
+Screens at 300 s match the old build. NATIVE_MAP=0 builds the old path.
