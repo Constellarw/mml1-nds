@@ -24,7 +24,7 @@
 #define PAK_FLAG_RAW   1u
 #define SECTOR_CACHE   4u
 #ifndef NDS_CD_READAHEAD
-#define NDS_CD_READAHEAD 1
+#define NDS_CD_READAHEAD 0
 #endif
 
 typedef struct {
