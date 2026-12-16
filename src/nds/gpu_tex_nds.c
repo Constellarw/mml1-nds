@@ -762,6 +762,37 @@ static int get_window(u8 cx, u8 cy, u8 tp, u8 n, u8 vh) {
 #define NDS_TEX_CONSOLIDATE 1
 #endif
 
+/* Cold path, kept out of ITCM (inlined into ntex_bind it cost ~1.9 fps in the corridor even when never taken). A page in
+ * use as several overlapping band ranges (each request hits its own fragment, so no hull is ever made and the fragments
+ * hold up to 1.5x the units of the page's extent: 63 units for a 41-unit busy ruin frame, and the late polygons -- Mega
+ * Man, the HUD, dialogue glyphs -- were dropped) gets one entry for the hull of its entries of the last
+ * PAGE_HULL_FRAMES frames; later requests pick it as the widest cover and the fragments age out. Only runs within 120
+ * frames of a real drop. */
+static __attribute__((noinline)) int page_consolidate(u32 hit, u8 cx, u8 cy, u8 tp, u8 nw, u16 clut, u32 rows_units, u32 gen,
+                                                      u8 *got_vh) {
+    TexSlot *ts = s_ts[s_back];
+    u32 clo = (u32)(ts[hit].vh >> 3), chi = (u32)(ts[hit].vh & 7u), cn = 0, i, best;
+    for (i = 0; i < SLOTS_PER_HALF; i++) {
+        TexSlot *e = &ts[i];
+        if (!e->valid || !e->head || e->cx != cx || e->cy != cy || e->tp != tp || e->nw != nw) continue;
+        if (tp == 3u && e->clut != clut) continue;
+        if (s_frame - e->frame > PAGE_HULL_FRAMES) continue;
+        if ((u32)(e->vh >> 3) < clo) clo = (u32)(e->vh >> 3);
+        if ((u32)(e->vh & 7u) > chi) chi = (u32)(e->vh & 7u);
+        cn++;
+    }
+    ts[hit].cons_frame = s_frame;
+    if (cn < 2u || ((u32)(ts[hit].vh >> 3) == clo && (u32)(ts[hit].vh & 7u) == chi)) return -1;
+    best = alloc_units(rows_units * (chi - clo + 1u), cx, cy, tp, nw, (u8)((clo << 3) | chi), clut, gen);
+    if (best == 0xFFFFFFFFu) {
+        s_frame_tex_overflow--;
+        return -1;
+    }
+    ts[best].cons_frame = s_frame;
+    *got_vh = (u8)((clo << 3) | chi);
+    return (int)best;
+}
+
 static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 *got_vh) {
     TexSlot *ts = s_ts[s_back];
     /* n: 4bpp 1, 8bpp 2, 15bpp regions wide; units for 128 rows: 4bpp 1, 8bpp 2, 15bpp n */
@@ -771,7 +802,6 @@ static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 *got_vh) {
     u32 gen = tp == 3u ? page_gen(cx, cy, 1u) + clut_gen(clut, 16u) * 7u : page_gen(cx, cy, tp == 1u ? 2u : n);
     u32 i, best, hit = 0xFFFFFFFFu, hit_units = 0;
     u32 lo = (u32)(vh >> 3), hi = (u32)(vh & 7u);
-    u32 clo = lo, chi = hi, cn = 0;
 
     for (i = 0; i < SLOTS_PER_HALF; i++) {
         TexSlot *e = &ts[i];
@@ -787,31 +817,14 @@ static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 *got_vh) {
                 hit_units = e->nslots;
             }
         }
-        if (e->nw == nw && s_frame - e->frame <= PAGE_HULL_FRAMES) {
-            if ((u32)(e->vh >> 3) < clo) clo = (u32)(e->vh >> 3);
-            if ((u32)(e->vh & 7u) > chi) chi = (u32)(e->vh & 7u);
-            cn++;
-        }
         if (e->nw == nw && e->frame != s_frame && s_frame - e->frame <= PAGE_HULL_FRAMES) {
             if ((u32)(e->vh >> 3) < lo) lo = (u32)(e->vh >> 3);
             if ((u32)(e->vh & 7u) > hi) hi = (u32)(e->vh & 7u);
         }
     }
-    if (NDS_TEX_CONSOLIDATE && s_frame - s_last_over_frame < 120u && hit != 0xFFFFFFFFu && cn >= 2u && ts[hit].cons_frame != s_frame &&
-        ((u32)(ts[hit].vh >> 3) > clo || (u32)(ts[hit].vh & 7u) < chi)) {
-        /* the page is in use as several overlapping band ranges (each request hits its own fragment, so no hull is
-         * ever made and the fragments hold up to 1.5x the units of the page's extent: 63 units for a 41-unit busy
-         * ruin frame, and the late polygons -- Mega Man, the HUD, dialogue glyphs -- were dropped). Make one entry for
-         * the hull now; later requests pick it as the widest cover and the fragments age out. */
-        u8 cvh = (u8)((clo << 3) | chi);
-        ts[hit].cons_frame = s_frame;
-        best = alloc_units(rows_units * (chi - clo + 1u), cx, cy, tp, nw, cvh, clut, gen);
-        if (best != 0xFFFFFFFFu) {
-            ts[best].cons_frame = s_frame;
-            *got_vh = cvh;
-            return (int)best;
-        }
-        s_frame_tex_overflow--;
+    if (NDS_TEX_CONSOLIDATE && hit != 0xFFFFFFFFu && s_frame - s_last_over_frame < 120u && ts[hit].cons_frame != s_frame) {
+        int c = page_consolidate(hit, cx, cy, tp, nw, clut, rows_units, gen, got_vh);
+        if (c >= 0) return c;
     }
     if (hit != 0xFFFFFFFFu) {
         TexSlot *e = &ts[hit];
