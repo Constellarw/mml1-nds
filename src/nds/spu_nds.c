@@ -30,10 +30,10 @@
 #define VOICE_CHANNELS 14              /* DS channels 0..13 for voices, 14/15 for CD audio */
 #define RING 1024u                     /* samples per voice ring */
 #define TICK_HZ 200u
-#define XA_RING 8192u                  /* per side: 217 ms at 37,800 Hz */
+#define XA_RING 8192u                  /* per side: 433 ms at 18,900 Hz (37,800 Hz input is halved, see xa_out) */
 
-#define XA_LEAD 5600u                  /* jitter buffer (148 ms at 37,800 Hz): the virtual clock writes in bursts of a
-                                       * game frame, and a slow 3D frame on the DS takes 80-150 ms */
+#define XA_LEAD 5600u                  /* jitter buffer (296 ms at 18,900 Hz): the virtual clock writes in bursts of a
+                                       * game frame, and a slow 3D frame on the DS takes 80-250 ms */
 #define XA_REFILL 2048u                /* after an underrun, silence this far ahead so new audio lands behind a cushion */
 #define CLK BUS_CLOCK
 
@@ -79,6 +79,7 @@ static u32 s_xa_w, s_xa_r, s_xa_rrem;
 static u8 s_xa_on;
 static u32 s_xa_rate = 37800u;
 static u32 s_xa_idle;
+u32 g_xa_starves;   /* debug: CD audio underruns (silence padded) */
 
 /* ---- sound RAM ------------------------------------------------------------------------------------------------- */
 
@@ -411,6 +412,7 @@ static void spu_tick(void) {
         s_xa_rrem = (u32)(t % per);
         if ((s32)(s_xa_w - s_xa_r) < 256) {
             /* starving: pad with silence so the loop does not replay old audio */
+            if (s_xa_idle == 0) g_xa_starves++;
             u32 to = s_xa_r + XA_REFILL;
             if ((s32)(s_xa_w - s_xa_r) < 0) s_xa_w = s_xa_r;
             while ((s32)(to - s_xa_w) > 0) {
@@ -679,9 +681,36 @@ static void xa_write(const s16 *lr, u32 frames, u32 rate) {
     leaveCriticalSection(ime);
 }
 
+/* 37,800 Hz CD audio is halved to 18,900 Hz (pairs averaged) before it is buffered: the same ring then holds twice the
+ * time (433 ms, lead 296 ms), so a slow 3D frame (the virtual clock writes once per game frame, 100-250 ms apart in
+ * fights) no longer runs the DS channels dry, and the DS speaker loses nothing audible */
+static s32 s_xa_half_l, s_xa_half_r;
+static u8 s_xa_half_odd;
 static void xa_out(const s16 *stereo, u32 frames, u32 rate, void *user) {
+    s16 tmp[2 * 64];
+    u32 n = 0;
     (void)user;
-    xa_write(stereo, frames, rate);
+    if (stereo == NULL || rate < 30000u) {
+        s_xa_half_odd = 0;
+        xa_write(stereo, frames, rate);
+        return;
+    }
+    for (u32 f = 0; f < frames; f++) {
+        if (!s_xa_half_odd) {
+            s_xa_half_l = stereo[2 * f];
+            s_xa_half_r = stereo[2 * f + 1];
+            s_xa_half_odd = 1;
+            continue;
+        }
+        tmp[2 * n] = (s16)((s_xa_half_l + stereo[2 * f]) >> 1);
+        tmp[2 * n + 1] = (s16)((s_xa_half_r + stereo[2 * f + 1]) >> 1);
+        s_xa_half_odd = 0;
+        if (++n == 64u) {
+            xa_write(tmp, n, rate / 2u);
+            n = 0;
+        }
+    }
+    if (n) xa_write(tmp, n, rate / 2u);
 }
 
 /* SsSetSerialVol: the CD input volume */

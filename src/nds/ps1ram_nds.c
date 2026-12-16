@@ -62,7 +62,7 @@ void *ps1_to_host(u32 addr) {
     if (addr - PS1_SCRATCH_BASE < PS1_SCRATCH_SIZE) {
         return g_scratch + (addr - PS1_SCRATCH_BASE);
     }
-    ps1_fatal("ps1_to_host: bad addr 0x%08x", (unsigned)addr);
+    ps1_fatal("ps1_to_host: bad addr 0x%08x (from %p)", (unsigned)addr, __builtin_return_address(0));
 }
 
 void *ps1_to_host_low(u32 addr) {

@@ -67,6 +67,13 @@ static void on_pads_update(void) {
     nds_pad_poll();
 }
 
+/* Real vblanks the virtual clock may lag and still catch up. The CD (and its streamed XA audio) runs on the virtual
+ * clock, so debt dropped here is audio that never plays: slow 3D frames lag 2-10 vblanks each, which has to be caught
+ * up for the music to keep its rate; only a long stall (seconds) is dropped. */
+#ifndef NDS_VIRT_DEBT_MAX
+#define NDS_VIRT_DEBT_MAX 180
+#endif
+extern u32 g_xa_starves;
 static void on_game_vblank(u32 vblank) {
     static u32 s_vb_count = 0;
     static int s_prev_sel_b = 0;
@@ -92,8 +99,8 @@ static void on_game_vblank(u32 vblank) {
                 swiWaitForVBlank();
             }
             s_idle_ticks += cpuGetTiming() - t0;
-        } else if ((s32)(real - s_virt_vb) > 16) {
-            s_virt_vb = real; /* too far behind: drop the debt rather than run fast later */
+        } else if ((s32)(real - s_virt_vb) > NDS_VIRT_DEBT_MAX) {
+            s_virt_vb = real; /* too far behind (a long load): drop the debt rather than run fast later */
         }
     }
 
@@ -147,7 +154,7 @@ static void on_game_vblank(u32 vblank) {
         ntex_get_stats(&ts);
         gpu_soft_stats(&ss);
         nds_get_ram_stats(NULL, NULL, NULL, NULL, NULL, &hp_f);
-        printf("\x1b[4;0HFPS:%2u.%u LOGIC:%2u.%u/s SPD:%3u%%\nVB:%-6u FR:%-5u RV:%-6u\nPoly:%-4u Tex:%-4u\nGP0:%-7u Heap:%uK \nOVL:%-6s/%-6s/%-7s\nRM:%08X D:%u\nT:%u/%u S:%u O:%u/%u W:%u\nSND:%uK XA:%uK V:%-2u\n",
+        printf("\x1b[4;0HFPS:%2u.%u LOGIC:%2u.%u/s SPD:%3u%%\nVB:%-6u FR:%-5u RV:%-6u\nPoly:%-4u Tex:%-4u\nGP0:%-7u Heap:%uK \nOVL:%-6s/%-6s/%-7s\nRM:%08X D:%u\nT:%u/%u S:%u O:%u/%u W:%u\nSND:%uK XA:%uK V:%-2u U:%u\n",
                (unsigned)(s_fps10 / 10u), (unsigned)(s_fps10 % 10u),
                (unsigned)(s_lps10 / 10u), (unsigned)(s_lps10 % 10u), (unsigned)s_spd,
                (unsigned)s_vb_count,
@@ -162,7 +169,7 @@ static void on_game_vblank(u32 vblank) {
                sup ? sup->id : "--", (unsigned)ts.region_mask, (unsigned)gs.last_frame_dropped,
                (unsigned)ts.tiles_alloc, (unsigned)ts.tiles_failed, (unsigned)ts.frame_slots_used,
                (unsigned)ts.frame_tex_overflow, (unsigned)ts.frame_pal_overflow, (unsigned)ts.swap_waits,
-               (unsigned)snd_k, (unsigned)snd_f, (unsigned)snd_v);
+               (unsigned)snd_k, (unsigned)snd_f, (unsigned)snd_v, (unsigned)g_xa_starves);
         {
             extern u32 g_dbg_semi_last[8];
             const u32 *g_dbg_semi = g_dbg_semi_last;
