@@ -72,8 +72,9 @@ O jogo salva no memory card virtual **`/mml1/slot1.mcd`** no cartão (formato de
 
 ## Limitações conhecidas
 
-* Velocidade: o jogo roda na velocidade correta, mas a taxa de quadros nas áreas 3D fica em torno de
-  12 a 19 quadros por segundo no DS original (menus e telas fixas ~30).
+* Velocidade: no DS original a taxa de quadros nas áreas 3D fica em torno de 9 a 13 quadros por
+  segundo (corredores das ruínas ~12, lutas ~8 a 9; menus e telas fixas ~30). O jogo compensa os
+  quadros lentos, mas em cenas pesadas pode rodar um pouco abaixo da velocidade normal (~90%).
 * Transparências (fogo, explosões, efeitos) são aproximadas: o hardware do DS não faz a mistura de
   cores aditiva do PS1.
 * Em cenas muito carregadas, algum polígono pode faltar por um quadro.
