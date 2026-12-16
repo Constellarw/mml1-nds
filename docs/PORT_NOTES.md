@@ -232,3 +232,10 @@ Screens at 300 s match the old build. NATIVE_MAP=0 builds the old path.
   requests pick it as the widest cover. Long route 0-360 s (debug build): tex overflow drops 52777 -> 3510, fps in
   the 230-300 s window 12.0 -> 12.7. Remaining overflow: windows 245-285 s still ~45-56 drops/s (union 41-55 units
   plus transient fragments in the frame a hull is made); next step is a cheaper steady state there.
+- Final shape (b274bd5): consolidation is a noinline cold helper outside ITCM and only runs within 120 frames of a real
+  drop. Inlined into the ITCM ntex_bind it cost 1.9 fps in the corridor even when never taken (A/B: 15.9 vs 17.8).
+  Numbers (debug HUD builds, 60-340 s windows): corridor 17.6 -> 17.9; long route busy rooms 0-360 s overflow drops
+  52777 -> 7790, and the 266-290 s busy window goes from 140-960 drops/s to 0. The 245-265 s window still has
+  ~100-175 drops/s (needs more than 64 units). fps in that window is unchanged (12.0 -> 12.1).
+- Not done yet: a filtered font for the 320->256 dialogue downscale (strokes lost to nearest sampling); hardware-only
+  opaque dialogue box (looks translucent in melonDS); GX overflow flags in the HUD; the corridor texture warping.
