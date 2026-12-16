@@ -284,7 +284,7 @@ static __attribute__((noinline)) int nds_native_tile_impl(u8 *src, SVECTOR *pos,
     u32 head = 0, tile_cell = 0;
     s32 mtx = nds_native_mtx_snapshot();
     const s32 *m;
-    s32 ofx, ofy, hh;
+    s32 ofx, ofy, hh, my0, my1, my2;
 
     if (mtx < 0) {
         return 0;
@@ -306,6 +306,10 @@ static __attribute__((noinline)) int nds_native_tile_impl(u8 *src, SVECTOR *pos,
     x = (s32)PS1_SLLV((u32)pos->vx, sc74);
     y = (s32)PS1_SLLV((u32)pos->vy, sc74);
     z = (s32)PS1_SLLV((u32)pos->vz, sc74);
+    {
+        s32 ys = (s16)y; /* every corner of the tile has this height: its column of the rotation is one product per tile */
+        my0 = m[1] * ys; my1 = m[4] * ys; my2 = m[7] * ys;
+    }
     while (n != 0) {
         u32 c0 = corner[0], c1 = corner[1], c2 = corner[2];
         u32 face_flags = corner[TILE_FACE_FLAGS_WORD - TILE_FACE_CORNER_WORD];
@@ -346,10 +350,10 @@ static __attribute__((noinline)) int nds_native_tile_impl(u8 *src, SVECTOR *pos,
             }
         }
         for (int k = 0; k < nv; k++) {
-            s32 ax = vx[k], ay = vy, az = vz[k];
-            e[k][0] = ((m[0] * ax + m[1] * ay + m[2] * az) >> 12) + m[9];
-            e[k][1] = ((m[3] * ax + m[4] * ay + m[5] * az) >> 12) + m[10];
-            e[k][2] = ((m[6] * ax + m[7] * ay + m[8] * az) >> 12) + m[11];
+            s32 ax = vx[k], az = vz[k];
+            e[k][0] = ((m[0] * ax + my0 + m[2] * az) >> 12) + m[9];
+            e[k][1] = ((m[3] * ax + my1 + m[5] * az) >> 12) + m[10];
+            e[k][2] = ((m[6] * ax + my2 + m[8] * az) >> 12) + m[11];
             zz[k] = nm_clamp(e[k][2], 0, 0xFFFF);
         }
         if (tri) {

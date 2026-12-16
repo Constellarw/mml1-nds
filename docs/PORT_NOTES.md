@@ -144,3 +144,10 @@ Screens at 300 s match the old build. NATIVE_MAP=0 builds the old path.
   225K corridor / 189K forest, flat over the run. Support Car menu heap 162K (old build 158K).
 - Release zip rebuilt from 7e6248a (build/rel3, no HUD/autopilot, no game data);
   clip /workspace/prints/mml1_gameplay_fps2.mp4 (33 s, Cardon Forest among the trees).
+
+- Native tiles: the corner height is constant per tile, so its rotation column is one product per tile
+  instead of three per corner. Corridor 17.86 -> 18.17 fps / 3.29 vb/f, forest 15.33 -> 15.37 / 3.83 (within noise there).
+- Tried and reverted: per-face depth by one MTX_TRANS on a pushed projection matrix instead of a 16-word
+  position load per native face. Forest 15.33 -> 15.75 but corridor 17.86 -> 16.06 (the push/pop and mode
+  switches around every run of native faces between 2D primitives cost more than the loads), and the player
+  shading came out lighter in the forest shot; not worth it as is.
