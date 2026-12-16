@@ -410,10 +410,11 @@ static void spu_tick(void) {
         u64 t = (u64)dt + s_xa_rrem;
         s_xa_r += (u32)(t / per);
         s_xa_rrem = (u32)(t % per);
+        s_xa_idle++;
         if ((s32)(s_xa_w - s_xa_r) < 256) {
             /* starving: pad with silence so the loop does not replay old audio */
-            if (s_xa_idle == 0) g_xa_starves++;
             u32 to = s_xa_r + XA_REFILL;
+            if (s_xa_idle < TICK_HZ / 8u) g_xa_starves++;   /* data came in the last 125 ms: a real underrun */
             if ((s32)(s_xa_w - s_xa_r) < 0) s_xa_w = s_xa_r;
             while ((s32)(to - s_xa_w) > 0) {
                 s_xa[0][s_xa_w & (XA_RING - 1u)] = 0;
@@ -421,13 +422,14 @@ static void spu_tick(void) {
                 s_xa_w++;
             }
             DC_FlushRange(s_xa, sizeof(s_xa));
-            if (++s_xa_idle > TICK_HZ) {
-                soundKill(VOICE_CHANNELS);
-                soundKill(VOICE_CHANNELS + 1);
-                s_xa_on = 0;
-            }
-        } else {
-            s_xa_idle = 0;
+        }
+        if (s_xa_idle > TICK_HZ) {
+            /* nothing written for a second: the stream ended */
+            soundKill(VOICE_CHANNELS);
+            soundKill(VOICE_CHANNELS + 1);
+            s_xa_on = 0;
+            s_xa_w = 0;     /* the next stream buffers from the ring origin again */
+            s_xa_r = 0;
         }
     }
 }

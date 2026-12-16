@@ -60,7 +60,7 @@ NDS_LDFLAGS := \
 DSL_LDFLAGS := \
 	-mthumb -mcpu=arm946e-s+nofp -nostdlib \
 	-specs=$(BLOCKSDS)/sys/crts/ds_arm9_dsl.specs \
-	-Wl,--emit-relocs -Wl,--wrap=memcpy -Wl,--unresolved-symbols=ignore-all \
+	-Wl,--emit-relocs -Wl,--wrap=memcpy -Wl,--wrap=VSync -Wl,--unresolved-symbols=ignore-all \
 	-Wl,--nmagic -Wl,--target1-abs
 
 .PHONY: all nds nds-nitrofs memreport host-test clean configure nds-stage1 nds-gen nds-stage2
@@ -140,7 +140,7 @@ $(BUILD)/arm9.elf: $(MAIN_OBJS) $(RT_OBJS) $(GEN_OBJS) $(GEN)/mml1_arm9.ld src/n
 		-mthumb -mcpu=arm946e-s+nofp \
 		-specs=src/nds/link/mml1_arm9.specs \
 		-Wl,-T,$(GEN)/syms_all.ld \
-		-Wl,--wrap=memcpy \
+		-Wl,--wrap=memcpy -Wl,--wrap=VSync \
 		-L$(BLOCKSDS)/libs/libnds/lib \
 		-Wl,--start-group -lnds9 -lc -lm -Wl,--end-group
 

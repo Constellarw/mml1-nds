@@ -296,7 +296,9 @@ static void sync_slot(u32 kind, int force) {
     u32 i, sig;
     int m_idx;
 
-    if (word == 0 || (!force && word == slots[kind].loaded_tag)) {
+    /* a zero first word is an empty window, except when a code call into it found no overlay (s_sync_nocache): some
+     * overlays start with a zero header word */
+    if ((word == 0 && !s_sync_nocache) || (!force && word == slots[kind].loaded_tag)) {
         return;
     }
     sig = window_sig(kind);
@@ -317,6 +319,9 @@ static void sync_slot(u32 kind, int force) {
         /* The game may have changed data in the window since it was loaded (SHA-1 and signature no longer match):
          * fall back to the overlay most recently identified with this first word. Otherwise it could be a non-code
          * chunk written temporarily at window base; keep what is loaded until a code call says otherwise */
+        if (s_sync_nocache) {
+            return;     /* re-identification after a failed code lookup: only an exact match counts */
+        }
         if (slots[kind].desc != NULL && word == slots[kind].loaded_tag) {
             slots[kind].sig = sig;
             return;

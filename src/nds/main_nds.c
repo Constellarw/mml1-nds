@@ -67,11 +67,9 @@ static void on_pads_update(void) {
     nds_pad_poll();
 }
 
-/* Real vblanks the virtual clock may lag and still catch up. The CD (and its streamed XA audio) runs on the virtual
- * clock, so debt dropped here is audio that never plays: slow 3D frames lag 2-10 vblanks each, which has to be caught
- * up for the music to keep its rate; only a long stall (seconds) is dropped. */
+/* Real vblanks the virtual clock may lag before the lag is dropped (a long load), instead of being caught up. */
 #ifndef NDS_VIRT_DEBT_MAX
-#define NDS_VIRT_DEBT_MAX 180
+#define NDS_VIRT_DEBT_MAX 30
 #endif
 extern u32 g_xa_starves;
 static void on_game_vblank(u32 vblank) {
@@ -375,6 +373,39 @@ static void nds_autopilot_init(void) {
 #ifndef MML1_DEBUG_HUD
 #define MML1_DEBUG_HUD 0
 #endif
+
+/* The virtual clock (and with it the CD drive and its streamed XA audio) only moves while the game waits, by the
+ * vblanks the game asks for. A 3D frame on the DS takes 4-6 real vblanks where the game waits for 2, so the clock ran at
+ * a third of real time: CD audio starved (gaps of silence), and every vblank-timed thing ran slow. Before each frame
+ * wait, move the clock over the real vblanks it lags (as the PS1's own vblank interrupt would have counted them), a
+ * few at a time; VSync then returns at once with the real count, as on a PS1 that missed its frame. */
+#ifndef NDS_CATCHUP_MAX
+#define NDS_CATCHUP_MAX 10
+#endif
+/* Map draw distance: Map_cell_cull drops map cells whose view depth / 4 is past the halfword at scratchpad 0x76
+ * (0x0E00 in the ruins, about 28 cells). On the DS each cell costs a GTE transform and its tile draw, and the far cells
+ * are in the dark anyway; clamp the limit (0, the default, keeps the game's own: 0x0A00 measured no gain in the ruins corridor). */
+#ifndef NDS_MAP_FAR
+#define NDS_MAP_FAR 0
+#endif
+extern u8 g_scratch[];
+s32 __real_VSync(s32 mode);
+s32 __wrap_VSync(s32 mode) {
+    if (NDS_MAP_FAR) {
+        u16 *far = (u16 *)(g_scratch + 0x76);
+        if (*far > NDS_MAP_FAR) *far = NDS_MAP_FAR;
+    }
+    if (mode != 1 && pc_clock_vblank_enabled()) {
+        /* up to one vblank short of real time: the wait itself takes the clock over the last one, so the frame does
+         * not then sit idle until the next real vblank */
+        s32 debt = (s32)(real_vblanks() - s_virt_vb) - 1;
+        if (debt > 0) {
+            if (debt > NDS_CATCHUP_MAX) debt = NDS_CATCHUP_MAX;
+            pc_clock_advance((u32)debt * PC_CLOCK_VBLANK_TICKS);
+        }
+    }
+    return __real_VSync(mode);
+}
 
 static int try_boot_game(char *err, size_t err_size) {
     PcExeLoad exe;

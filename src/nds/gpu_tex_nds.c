@@ -931,6 +931,10 @@ static int bind_window(u8 tp, u8 cx, u8 cy, u16 clut, u32 tw, int *voff, int *se
 #define NDS_A3I5 1
 #endif
 
+#define BIND_CACHE 64u
+typedef struct { u32 key, gen, frame, tex, pal; s16 voff; u8 semi; } BindCache;
+static BindCache s_bc[BIND_CACHE];
+
 int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add, u32 texwin, int *voff, int *semi) {
     u8 tp = (u8)((tpage >> 7) & 3u);
     u8 cx = (u8)(tpage & 0xFu);
@@ -963,6 +967,19 @@ int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add, u32 texwi
         GFX_TEX_FORMAT = s_lb_tex;
         if (tp != 2u) GFX_PAL_FORMAT = s_lb_pal;
         return 1;
+    }
+    {
+        /* a small per-frame cache of earlier binds (same validity as the last-bind one: frame and generation) */
+        BindCache *bc = &s_bc[(key ^ (key >> 7) ^ (key >> 16) ^ (key >> 23)) & (BIND_CACHE - 1u)];
+        if (bc->key == key && bc->gen == s_global_gen && bc->frame == s_frame) {
+            s_lb_key = key; s_lb_gen = s_global_gen; s_lb_frame = s_frame;
+            s_lb_voff = *voff = bc->voff;
+            s_lb_semi = *semi = bc->semi;
+            s_lb_tex = bc->tex;
+            GFX_TEX_FORMAT = bc->tex;
+            if (tp != 2u) { s_lb_pal = bc->pal; GFX_PAL_FORMAT = bc->pal; }
+            return 1;
+        }
     }
     if (tp != 2u) {
         pal = get_pal(clut, tp == 1u, &t0);
@@ -1006,6 +1023,11 @@ int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add, u32 texwi
     s_lb_key = key;
     s_lb_gen = s_global_gen;
     s_lb_frame = s_frame;
+    {
+        BindCache *bc = &s_bc[(key ^ (key >> 7) ^ (key >> 16) ^ (key >> 23)) & (BIND_CACHE - 1u)];
+        bc->key = key; bc->gen = s_global_gen; bc->frame = s_frame;
+        bc->tex = tex; bc->pal = s_lb_pal; bc->voff = (s16)*voff; bc->semi = (u8)*semi;
+    }
     return 1;
 }
 

@@ -367,6 +367,42 @@ static int sel_matrix(unsigned mx, unsigned r, unsigned c) {
 
 ITCM_CODE static void mvmva_core(unsigned mx, unsigned v, unsigned cv, int64_t out[3]) {
     int64_t vec[3];
+    /* Fast path for the real matrices (RT, LLM, LCM) with the TR or BK vector or none and |vector| < 2^30: the 44-bit
+     * accumulator can neither overflow nor wrap (|t*4096| < 2^42, three s16*s16 products < 2^32), so the per-step
+     * checks of the general path are the identity; only the IR saturation flags remain (store_ir). */
+    if (mx < 3u && cv != 2u) {
+        static const unsigned mbase[3] = {C_RT, C_LLM, C_LCM};
+        int32_t t0 = 0, t1 = 0, t2 = 0;
+        int ok = 1;
+        if (cv < 2u) {
+            unsigned tb = cv == 0u ? C_TR : C_BK;
+            t0 = (int32_t)CTRL[tb]; t1 = (int32_t)CTRL[tb + 1]; t2 = (int32_t)CTRL[tb + 2];
+            ok = (uint32_t)t0 + 0x40000000u < 0x80000000u && (uint32_t)t1 + 0x40000000u < 0x80000000u &&
+                 (uint32_t)t2 + 0x40000000u < 0x80000000u;
+        }
+        if (ok) {
+            int32_t vx, vy, vz;
+            const unsigned b = mbase[mx];
+            const uint32_t m0 = CTRL[b], m1 = CTRL[b + 1], m2 = CTRL[b + 2], m3 = CTRL[b + 3], m4 = CTRL[b + 4];
+            const unsigned sh = sf_shift;
+            int64_t a[3];
+            if (v < 3) {
+                vx = lo16(DATA[2 * v]); vy = hi16(DATA[2 * v]); vz = (int16_t)DATA[2 * v + 1];
+            } else {
+                vx = ir_val(1); vy = ir_val(2); vz = ir_val(3);
+            }
+            a[0] = ((int64_t)t0 << 12) + (int64_t)(lo16(m0) * vx) + (int64_t)(hi16(m0) * vy) + (int64_t)(lo16(m1) * vz);
+            a[1] = ((int64_t)t1 << 12) + (int64_t)(hi16(m1) * vx) + (int64_t)(lo16(m2) * vy) + (int64_t)(hi16(m2) * vz);
+            a[2] = ((int64_t)t2 << 12) + (int64_t)(lo16(m3) * vx) + (int64_t)(hi16(m3) * vy) + (int64_t)(lo16(m4) * vz);
+            for (int i = 0; i < 3; i++) {
+                int64_t q = (int32_t)(uint32_t)(uint64_t)(a[i] >> sh);
+                store_mac(i + 1, q);
+                store_ir(i + 1, q);
+                out[i] = q;
+            }
+            return;
+        }
+    }
     if (v < 3) {
         vec[0] = lo16(DATA[2 * v]);
         vec[1] = hi16(DATA[2 * v]);
