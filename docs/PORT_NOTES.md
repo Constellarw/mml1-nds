@@ -225,3 +225,10 @@ Screens at 300 s match the old build. NATIVE_MAP=0 builds the old path.
   CD audio streams (no 10-vblank cap, no debt drop), so CD sectors keep real-time pace when frames are slow.
 - Dialogue font: 320->256 nearest sampling drops 1-px strokes (same on melonDS); box translucency in melonDS is fine.
 - Debug builds: log buffers shrunk (kon log 256 entries) after a debug-only out-of-memory with the 24 KB dump buffer.
+- Overflow inventory (odump, busy room ~240-280 s on the long route): every entry 4bpp; a frame held 63 units for
+  pages whose band union is 41 (page 6,1 as 8 overlapping fragments 3-5, 6-7, 3-4, 7-7, 2-3, 1-3, 0-1, 5-6). Each
+  request hit its own fragment, so the hull rule (only on a miss) never ran. Fix 0c66367: on a hit whose entry does
+  not cover the hull of the page's entries of the last 8 frames, make one hull entry (once per entry per frame); later
+  requests pick it as the widest cover. Long route 0-360 s (debug build): tex overflow drops 52777 -> 3510, fps in
+  the 230-300 s window 12.0 -> 12.7. Remaining overflow: windows 245-285 s still ~45-56 drops/s (union 41-55 units
+  plus transient fragments in the frame a hull is made); next step is a cheaper steady state there.
