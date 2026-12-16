@@ -692,7 +692,9 @@ static void submit_polygon(const u32 *words, u32 cmd) {
 static u32 s_dlg_frame = 0xFFFFFFFFu;
 /* the second pass of small opaque sprites, kept out of line: inlined into submit_rect it cost ~2 fps in the corridor
  * (code layout of the hot rect path), though it adds about one polygon per frame there */
-static __attribute__((noinline)) void sprite_aa_pass(s16 x, s16 y, s16 z, s32 w, s32 h, u32 u0, u32 v0, u8 r, u8 g, u8 b) {
+/* in ITCM: 1.6 KB of code in main RAM here moved the hot submit_polygon / native face code after it and cost 2 fps in
+ * the corridor (instruction cache sets), whatever the pass itself did */
+ITCM_CODE static __attribute__((noinline)) void sprite_aa_pass(s16 x, s16 y, s16 z, s32 w, s32 h, u32 u0, u32 v0, u8 r, u8 g, u8 b) {
 #ifdef NDS_AA_EXP_NOP
     if (NDS_AA_EXP_NOP == 2) return;
     if (NDS_AA_EXP_NOP == 1) { s_nds_stats.poly_submitted++; return; }
