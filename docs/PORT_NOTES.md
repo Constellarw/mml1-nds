@@ -62,3 +62,6 @@ The last row is an upper bound for a native map/tile renderer: even at zero cost
 About 20 fps would also need native model/actor drawing (wider than the first-ruin PoC that was approved).
 Measured with the perf log (debug builds write fat:/mml1/perf.txt at 340 s: rv-seconds, fps x10, cpu x100, polys).
 Stage transition fatal (0x80100048 not in overlay st00) fixed in 2733f21: sav3 went past it to st03 at ~36 min.
+Save/load verified 02:20: saved at the Support Car (Data > Save > card 1: "Cardon Forest 00:14:34", ap8 build), then on the
+final build (4fd7bf0) a fresh SD with that slot1.mcd: title > Continue > card 1 > slot 1 loaded Cardon Forest with the HUD.
+Note: an SD image from another build must get that build's ovl files (mkimg.sh) before reuse, or the boot hangs.
