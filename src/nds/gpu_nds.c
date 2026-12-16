@@ -92,6 +92,21 @@ static inline void emit_gx_vtx(s16 sx, s16 sy, s16 z) {
     s_nds_stats.vtx_submitted++;
 }
 
+static inline int tri_size_ok(s16 x0, s16 y0, s16 x1, s16 y1, s16 x2, s16 y2) {
+    s32 xmin = x0, xmax = x0, ymin = y0, ymax = y0;
+    xmin = x1 < xmin ? x1 : xmin;
+    xmax = x1 > xmax ? x1 : xmax;
+    xmin = x2 < xmin ? x2 : xmin;
+    xmax = x2 > xmax ? x2 : xmax;
+    ymin = y1 < ymin ? y1 : ymin;
+    ymax = y1 > ymax ? y1 : ymax;
+    ymin = y2 < ymin ? y2 : ymin;
+    ymax = y2 > ymax ? y2 : ymax;
+    return xmax - xmin <= 1023 && ymax - ymin <= 511;
+}
+
+u32 g_dbg_semi[8], g_dbg_semi_last[8];   /* debug: textured semi polygons this frame by blend mode (0-3), opaque-demoted (4), 15bpp (5), untextured semi (6) */
+
 static void submit_polygon(const u32 *words, u32 cmd) {
     int is_quad = ((cmd >> 3) & 1u) != 0u;
     int is_gouraud = ((cmd >> 4) & 1u) != 0u;
@@ -107,6 +122,7 @@ static void submit_polygon(const u32 *words, u32 cmd) {
     s16 z;
     u32 k;
     u32 poly_alpha = is_semi ? POLY_ALPHA(16) : POLY_ALPHA(31);
+    int tex_alpha = 0;
 
     for (k = 0; k < nverts; k++) {
         u32 cword = (k == 0u || is_gouraud) ? words[idx++] : words[0];
@@ -139,19 +155,73 @@ static void submit_polygon(const u32 *words, u32 cmd) {
     }
 
 
+    /* the PS1 GPU skips a triangle whose vertices are more than 1023 apart in x or 511 in y (a quad is two
+     * triangles, 0-1-2 and 1-3-2); near-plane geometry the GTE projected to the clamp limits draws nothing there */
+    {
+        int ok_a = tri_size_ok(sx[0], sy[0], sx[1], sy[1], sx[2], sy[2]);
+        int ok_b = is_quad ? tri_size_ok(sx[1], sy[1], sx[3], sy[3], sx[2], sy[2]) : 0;
+        if (!ok_a && !ok_b) {
+            s_nds_stats.poly_dropped_limit++;
+            return;
+        }
+        if (is_quad && !(ok_a && ok_b)) {
+            /* keep only the drawable half: as a triangle 0-1-2 or 1-3-2 */
+            if (!ok_a) {
+                sx[0] = sx[3]; sy[0] = sy[3]; r[0] = r[3]; g[0] = g[3]; b[0] = b[3]; u[0] = u[3]; v[0] = v[3];
+            }
+            is_quad = 0;
+            nverts = 3u;
+        }
+    }
+
     z = next_poly_z();
     if (is_textured) {
-        u8 umax = 0;
+        u8 umax = 0, vmin = 255, vmax = 0;
+        int voff = 0, semi = 1;
         for (k = 0; k < nverts; k++) {
             if (u[k] > umax) umax = u[k];
+            if (v[k] < vmin) vmin = v[k];
+            if (v[k] > vmax) vmax = v[k];
         }
-        if (!ntex_bind(tpage, clut, umax)) {
-            ntex_unbind();
+        if (!ntex_bind(tpage, clut, umax, vmin, vmax, is_semi && (((tpage >> 5) & 1u) != 0u), &voff, &semi)) {
+            /* no texture slot left this frame: drop the polygon rather than draw it as a white block */
+            s_nds_stats.poly_dropped_limit++;
+            return;
+        }
+        if (voff) {
+            for (k = 0; k < nverts; k++) v[k] = (u8)(v[k] - voff);
+        }
+        if (is_semi && !semi) {
+            /* no texel of this texture has the PS1 semi-transparency bit: the primitive draws opaque */
+            is_semi = 0;
+            poly_alpha = POLY_ALPHA(31);
+            g_dbg_semi[4]++;
+        } else if (is_semi) {
+            tex_alpha = semi == 2;
+            g_dbg_semi[((u32)tpage >> 5) & 3u]++;
+            if ((((u32)tpage >> 7) & 3u) >= 2u) g_dbg_semi[5]++;
         }
     } else {
+        if (is_semi) g_dbg_semi[6]++;
         ntex_unbind();
     }
 
+    if (is_semi && tex_alpha) {
+        /* additive blend with per-texel alpha (A3I5): bright texels show, dark ones let the background through */
+        poly_alpha = ((((u32)tpage >> 5) & 3u) == 3u) ? POLY_ALPHA(12) : POLY_ALPHA(31);
+    } else if (is_semi) {
+        /* the PS1 blend modes (tpage bits 5-6) as DS alpha: 0 = B/2 + F/2, 1 = B + F (additive: a lighter
+         * overlay), 2 = B - F (subtractive: darken the background), 3 = B + F/4 */
+        u32 abr = ((u32)tpage >> 5) & 3u;
+        if (abr == 1u) {
+            poly_alpha = POLY_ALPHA(10);
+        } else if (abr == 2u) {
+            for (k = 0; k < nverts; k++) { r[k] = 0; g[k] = 0; b[k] = 0; }
+            poly_alpha = POLY_ALPHA(10);
+        } else if (abr == 3u) {
+            poly_alpha = POLY_ALPHA(6);
+        }
+    }
     glPolyFmt(poly_alpha | POLY_CULL_NONE | POLY_ID(is_semi ? 1 : 0) | POLY_DEPTH_TEST_LESS | POLY_MODULATION);
     glBegin(is_quad ? GL_QUADS : GL_TRIANGLES);
     if (!is_quad) {
@@ -277,8 +347,18 @@ static void submit_rect(const u32 *words, u32 cmd) {
     z = next_poly_z();
     if (is_textured) {
         u32 um = (u32)u0 + (u32)w - 1u;
-        if (!ntex_bind(s_tpage_word, clut, (u8)(um > 255u ? 255u : um))) {
-            ntex_unbind();
+        u32 vm = (u32)v0 + (u32)h - 1u;
+        int voff = 0, semi = 1;
+        if (!ntex_bind(s_tpage_word, clut, (u8)(um > 255u ? 255u : um), v0, (u8)(vm > 255u ? 255u : vm),
+                       is_semi && ((s_tpage_word >> 5) & 1u) != 0u, &voff, &semi)) {
+            s_nds_stats.poly_dropped_limit++;
+            return;
+        }
+        v0 = (u8)(v0 - voff);
+        if (is_semi && !semi) {
+            poly_alpha = POLY_ALPHA(31);
+        } else if (is_semi && semi == 2) {
+            poly_alpha = (((s_tpage_word >> 5) & 3u) == 3u) ? POLY_ALPHA(12) : POLY_ALPHA(31);
         }
     } else {
         ntex_unbind();
@@ -435,6 +515,8 @@ void nds_gpu_end_frame(void) {
     if (!s_in_frame) {
         return;
     }
+    memcpy(g_dbg_semi_last, g_dbg_semi, sizeof(g_dbg_semi));
+    memset(g_dbg_semi, 0, sizeof(g_dbg_semi));
     ntex_before_flush();
     glClearColor((uint8_t)(s_clear_r >> 3), (uint8_t)(s_clear_g >> 3), (uint8_t)(s_clear_b >> 3), 31);
     glFlush(0);

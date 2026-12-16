@@ -29,6 +29,7 @@ typedef struct {
     u32 load_images;
     u32 move_images;
     u32 region_mask;        /* 64x256 regions ever written */
+    u32 frame_units[4];     /* 4 KiB units the last presented frame used, by 4bpp / 8bpp / 15bpp / 4bpp-as-A3I5 */
 } NdsTexStats;
 
 void ntex_init(void);
@@ -45,8 +46,13 @@ void ntex_fill(u16 x, u16 y, u16 w, u16 h, u16 color15);
 u16 ntex_read_pixel(u16 x, u16 y);
 
 /* Selects the PS1 texture (tpage word, CLUT word) for the next polygon. umax is the largest u the polygon samples
- * (only 15bpp pages use it, to size the DS texture). Returns 0 when no slot could be given (draw untextured). */
-int ntex_bind(u16 tpage, u16 clut, u8 umax);
+ * (only 15bpp pages use it, to size the DS texture); vmin/vmax the v range, so a polygon inside the top or bottom
+ * 128 rows needs only that half of the page in VRAM. *voff is what to subtract from v (128 for a bottom-half
+ * texture). Returns 0 when no slot could be given (the caller skips the polygon). */
+/* *semi: 0 when the texture has no semi-transparent texels (PS1 bit 15), so a semi-transparent primitive draws opaque. */
+/* add: the primitive is semi-transparent with an additive PS1 blend (modes 1, 3): a 4bpp texture with semi-transparent
+ * texels then comes back as A3I5 with per-texel alpha from the CLUT brightness and *semi = 2 (draw with full poly alpha). */
+int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add, int *voff, int *semi);
 void ntex_unbind(void);
 
 void ntex_before_flush(void);

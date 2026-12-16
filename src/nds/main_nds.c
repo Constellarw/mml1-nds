@@ -50,6 +50,9 @@ static u32 s_logic_ticks;
 #ifdef MML1_AUTOPILOT
 static u32 s_ap_pass, s_ap_cd, s_ap_since;
 static int s_ap_presses = -1;
+static PcMoment s_ap_support[8];
+static u8 s_ap_support_done[8];
+static int s_ap_nsupport;
 #endif
 static u32 s_idle_ticks;   /* bus-clock ticks spent waiting for the real clock */
 static u32 s_cpu100;       /* busy CPU per presented frame, in 1/100 vblank */
@@ -160,6 +163,13 @@ static void on_game_vblank(u32 vblank) {
                (unsigned)ts.tiles_alloc, (unsigned)ts.tiles_failed, (unsigned)ts.frame_slots_used,
                (unsigned)ts.frame_tex_overflow, (unsigned)ts.frame_pal_overflow, (unsigned)ts.swap_waits,
                (unsigned)snd_k, (unsigned)snd_f, (unsigned)snd_v);
+        {
+            extern u32 g_dbg_semi_last[8];
+            const u32 *g_dbg_semi = g_dbg_semi_last;
+            printf("U:%u/%u/%u s:%u/%u/%u/%u o%u t%u n%u\n", (unsigned)ts.frame_units[0], (unsigned)ts.frame_units[1], (unsigned)ts.frame_units[2],
+                   (unsigned)g_dbg_semi[0], (unsigned)g_dbg_semi[1], (unsigned)g_dbg_semi[2], (unsigned)g_dbg_semi[3],
+                   (unsigned)g_dbg_semi[4], (unsigned)g_dbg_semi[5], (unsigned)g_dbg_semi[6]);
+        }
         printf("G/f V:%-5u C:%-5u X:%-6u\nM:%-4u N:%-4u CPU:%u.%02uvb/f \n",
                (unsigned)s_rtps_f, (unsigned)s_cmd_f, (unsigned)s_xfer_f, (unsigned)s_mvm_f, (unsigned)s_ncl_f,
                (unsigned)(s_cpu100 / 100u), (unsigned)(s_cpu100 % 100u));
@@ -322,12 +332,31 @@ static void on_ap_pass(const PcPassEvent *ev) {
     s_ap_pass = ev->pass;
     s_ap_cd = ev->cd;
     s_ap_since = ev->since;
+    for (int k = 0; k < s_ap_nsupport; k++) {
+        if (!s_ap_support_done[k] && pc_moment_met(&s_ap_support[k], ev)) {
+            u8 *gw = (u8 *)ps1_to_host(0x800C1B10u);
+            s_ap_support_done[k] = 1;
+            if (gw[0] == 3) gw[0x81] = 1;   /* the stage objects' SUPPORT request (pc_game --support-at) */
+        }
+    }
     if (s_ap_presses <= 0) return;
     mask = pc_pad_script_step(ev, &changed);
     nds_pad_set_script_mask(mask);
 }
 static void nds_autopilot_init(void) {
     char err[160];
+    {
+        /* fat:/mml1/autopilot.cfg: "support MOMENT" lines, the SUPPORT screen request at that moment */
+        FILE *c = fopen("fat:/mml1/autopilot.cfg", "r");
+        char line[96], word[32], mom[48];
+        while (c != NULL && fgets(line, sizeof(line), c) != NULL && s_ap_nsupport < 8) {
+            if (sscanf(line, "%31s %47s", word, mom) == 2 && strcmp(word, "support") == 0 &&
+                pc_moment_parse(mom, &s_ap_support[s_ap_nsupport], err, sizeof(err)) == 0) {
+                s_ap_nsupport++;
+            }
+        }
+        if (c != NULL) fclose(c);
+    }
     FILE *f = fopen("fat:/mml1/autopilot.press", "r");
     if (f == NULL) return;
     fclose(f);

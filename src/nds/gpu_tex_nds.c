@@ -13,8 +13,11 @@
 #define TILES_Y 32u
 #define REGIONS 32u                         /* 64 x 256 pixel regions: 16 columns x 2 rows */
 
-#define SLOTS_PER_HALF 8u
-#define SLOT_BYTES 0x8000u
+/* a unit is 4 KiB: 32 rows (a band) of a 4bpp page. An entry holds a run of bands, as many as the polygons that use it
+ * sample (v range), times the width: 4bpp 1, 8bpp 2, 15bpp n units a band. */
+#define SLOTS_PER_HALF 64u
+#define SLOT_BYTES 0x1000u
+#define BAND_ROWS 32u
 #define LCD_TEX_BASE 0x06800000u            /* A, B, C, D are contiguous in LCD mode */
 #define LCD_PAL_BASE 0x06890000u            /* F, G are contiguous in LCD mode */
 #define PAL_HALF_BYTES 0x4000u
@@ -29,6 +32,9 @@ typedef struct {
     u8 head;      /* first slot of an entry */
     u8 owner;     /* head slot index this slot belongs to */
     u8 cx, cy, tp, nslots;
+    u8 nw;        /* width in 64-texel regions (15bpp n) or the 4bpp/8bpp page's 1/2 */
+    u8 vh;        /* bands held: (first << 3) | last, 32-row bands 0..7 */
+    u16 clut;     /* tp 3 only: the CLUT the texel alphas come from */
     u32 gen;
     u32 age;
     u32 frame;
@@ -73,6 +79,7 @@ static u32 s_ld_idx, s_ld_total;
 
 /* last bind */
 static u32 s_lb_key = 0xFFFFFFFFu, s_lb_gen, s_lb_frame;
+static int s_lb_voff, s_lb_semi;
 static u32 s_lb_tex, s_lb_pal;
 
 static void on_hw_vblank(void) {
@@ -176,7 +183,7 @@ static void map_half_lcd(int half) {
  * at the latest before the next flush), so building a frame never waits for the hardware vblank. */
 typedef struct {
     u8 kind;      /* 0 page, 1 palette */
-    u8 slot, cx, cy, tp, n;
+    u8 slot, cx, cy, tp, n, vh;
     u16 clut;
     u32 off, ncolors;
 } PendingUpload;
@@ -185,7 +192,7 @@ typedef struct {
 static PendingUpload s_pend[PENDING_MAX];
 static u32 s_pend_n;
 
-static void upload_page(int half, u32 slot, u8 cx, u8 cy, u8 tp, u8 n);
+static void upload_page(int half, u32 slot, u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut);
 static void upload_pal(int half, u32 off, u16 clut, u32 ncolors);
 
 static inline int swap_done(void) {
@@ -205,7 +212,7 @@ static void run_pending(void) {
     for (i = 0; i < s_pend_n; i++) {
         PendingUpload *p = &s_pend[i];
         if (p->kind == 0u) {
-            upload_page(s_back, p->slot, p->cx, p->cy, p->tp, p->n);
+            upload_page(s_back, p->slot, p->cx, p->cy, p->tp, p->n, p->vh, p->clut);
         } else {
             upload_pal(s_back, p->off, p->clut, p->ncolors);
         }
@@ -213,16 +220,16 @@ static void run_pending(void) {
     s_pend_n = 0;
 }
 
-static void queue_page(u32 slot, u8 cx, u8 cy, u8 tp, u8 n) {
+static void queue_page(u32 slot, u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut) {
     if (s_back_lcd || swap_done()) {
         run_pending();
         ensure_back_lcd();
-        upload_page(s_back, slot, cx, cy, tp, n);
+        upload_page(s_back, slot, cx, cy, tp, n, vh, clut);
         return;
     }
     if (s_pend_n >= PENDING_MAX) {
         run_pending();
-        upload_page(s_back, slot, cx, cy, tp, n);
+        upload_page(s_back, slot, cx, cy, tp, n, vh, clut);
         return;
     }
     s_pend[s_pend_n].kind = 0;
@@ -231,6 +238,8 @@ static void queue_page(u32 slot, u8 cx, u8 cy, u8 tp, u8 n) {
     s_pend[s_pend_n].cy = cy;
     s_pend[s_pend_n].tp = tp;
     s_pend[s_pend_n].n = n;
+    s_pend[s_pend_n].vh = vh;
+    s_pend[s_pend_n].clut = clut;
     s_pend_n++;
 }
 
@@ -471,16 +480,45 @@ static u32 page_gen(u8 cx, u8 cy, u8 n) {
     return g;
 }
 
-static void upload_page(int half, u32 slot, u8 cx, u8 cy, u8 tp, u8 n) {
+static void upload_page(int half, u32 slot, u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut) {
     u32 *dst = slot_lcd(half, slot);
     u32 band, r, k;
-    u32 bytes = (u32)n * SLOT_BYTES;
+    const u32 r0 = (u32)(vh >> 3) * BAND_ROWS, r1 = ((u32)(vh & 7u) + 1u) * BAND_ROWS;
+    u32 bytes = (r1 - r0) * (tp == 0u ? 128u : tp == 1u || tp == 3u ? 256u : 128u * n);
 
-    if (tp == 0u) {
+    if (tp == 3u) {
+        /* A3I5 from a 4bpp page: index in bits 0-4, alpha (bits 5-7) from the CLUT colour's brightness, so an additive
+         * PS1 blend (B + F) becomes a blend that shows bright texels and lets dark ones through */
+        u8 amap[16];
+        u16 x0 = (u16)((u32)(clut & 0x3Fu) << 4), y0 = (u16)((clut >> 6) & 0x1FFu);
+        u8 *d8 = (u8 *)dst;
+        for (k = 0; k < 16u; k++) {
+            u16 c = ntex_read_pixel((u16)((x0 + k) & 1023u), y0);
+            u32 mx = c & 31u, g5 = (c >> 5) & 31u, b5 = (c >> 10) & 31u;
+            if (g5 > mx) mx = g5;
+            if (b5 > mx) mx = b5;
+            amap[k] = (u8)((((mx * 7u + 15u) / 31u) << 5) | k);
+        }
+        for (r = r0; r < r1; r++) {
+            const u16 *t = s_tile[((u32)cy * 16u + (r >> 4)) * TILES_X + cx];
+            u16 *dd = (u16 *)(d8 + (r - r0) * 256u);
+            if (t) {
+                t += (r & 15u) * 64u;
+                for (k = 0; k < 64u; k++) {
+                    u16 w = t[k];
+                    /* 16-bit VRAM writes: two output texels at a time */
+                    dd[2u * k] = (u16)(amap[w & 15u] | ((u16)amap[(w >> 4) & 15u] << 8));
+                    dd[2u * k + 1u] = (u16)(amap[(w >> 8) & 15u] | ((u16)amap[w >> 12] << 8));
+                }
+            } else {
+                for (k = 0; k < 128u; k++) dd[k] = 0;
+            }
+        }
+    } else if (tp == 0u) {
         /* 4bpp: 256 texels = 64 halfwords a row, one region; a tile is 16 whole rows of the slot */
-        for (band = 0; band < 16u; band++) {
+        for (band = r0 >> 4; band < (r1 >> 4); band++) {
             const u32 *t = (const u32 *)s_tile[((u32)cy * 16u + band) * TILES_X + cx];
-            u32 *d = dst + band * (TILE_HW / 2u);
+            u32 *d = dst + (band - (r0 >> 4)) * (TILE_HW / 2u);
             if (t) {
                 for (k = 0; k < TILE_HW / 2u; k++) d[k] = t[k];
             } else {
@@ -489,8 +527,8 @@ static void upload_page(int half, u32 slot, u8 cx, u8 cy, u8 tp, u8 n) {
         }
     } else if (tp == 1u) {
         /* 8bpp: 256 texels = 128 halfwords a row, regions cx and cx+1 side by side */
-        for (r = 0; r < 256u; r++) {
-            u32 *d = dst + r * 64u;
+        for (r = r0; r < r1; r++) {
+            u32 *d = dst + (r - r0) * 64u;
             for (k = 0; k < 2u; k++) {
                 const u32 *t = (const u32 *)s_tile[((u32)cy * 16u + (r >> 4)) * TILES_X + ((cx + k) & 15u)];
                 u32 *dd = d + k * 32u;
@@ -506,10 +544,10 @@ static void upload_page(int half, u32 slot, u8 cx, u8 cy, u8 tp, u8 n) {
     } else {
         /* 15bpp: 64 * n texels a row from n regions; 0x0000 stays transparent, everything else opaque */
         u16 *d16 = (u16 *)dst;
-        for (r = 0; r < 256u; r++) {
+        for (r = r0; r < r1; r++) {
             for (k = 0; k < n; k++) {
                 const u16 *t = s_tile[((u32)cy * 16u + (r >> 4)) * TILES_X + ((cx + k) & 15u)];
-                u16 *dd = d16 + r * 64u * n + k * 64u;
+                u16 *dd = d16 + (r - r0) * 64u * n + k * 64u;
                 u32 m;
                 if (t) {
                     t += (r & 15u) * 64u;
@@ -527,29 +565,40 @@ static void upload_page(int half, u32 slot, u8 cx, u8 cy, u8 tp, u8 n) {
     s_st.tex_upload_bytes += bytes;
 }
 
-static int get_page(u8 cx, u8 cy, u8 tp, u8 n) {
+static u32 clut_gen(u16 clut, u32 ncolors);
+
+static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 *got_vh) {
     TexSlot *ts = s_ts[s_back];
-    u32 gen = page_gen(cx, cy, tp == 1u ? 2u : n);
+    /* n: 4bpp 1, 8bpp 2, 15bpp regions wide; units for 128 rows: 4bpp 1, 8bpp 2, 15bpp n */
+    const u8 nw = n;
+    const u32 rows_units = tp == 0u ? 1u : tp == 3u ? 2u : (u32)n;
+    const u32 units = rows_units * ((u32)(vh & 7u) - (u32)(vh >> 3) + 1u);
+    u32 gen = tp == 3u ? page_gen(cx, cy, 1u) + clut_gen(clut, 16u) * 7u : page_gen(cx, cy, tp == 1u ? 2u : n);
     u32 i, best = 0xFFFFFFFFu, best_age = 0xFFFFFFFFu;
 
     for (i = 0; i < SLOTS_PER_HALF; i++) {
         TexSlot *e = &ts[i];
-        if (e->valid && e->head && e->cx == cx && e->cy == cy && e->tp == tp && e->nslots >= n) {
-            gen = page_gen(cx, cy, tp == 1u ? 2u : e->nslots);
+        if (tp == 3u && e->clut != clut) {
+            continue;
+        }
+        if (e->valid && e->head && e->cx == cx && e->cy == cy && e->tp == tp && e->nw >= nw &&
+            (e->vh >> 3) <= (vh >> 3) && (e->vh & 7u) >= (vh & 7u)) {
+            if (tp != 3u) gen = page_gen(cx, cy, tp == 1u ? 2u : e->nw);
             if (e->gen != gen) {
-                queue_page(i, cx, cy, tp, e->nslots);
+                queue_page(i, cx, cy, tp, e->nw, e->vh, clut);
                 e->gen = gen;
             }
             e->age = ++s_age;
             e->frame = s_frame;
+            *got_vh = e->vh;
             return (int)i;
         }
     }
-    /* free group of n aligned slots not used by this frame, oldest first */
-    for (i = 0; i + n <= SLOTS_PER_HALF; i += n) {
+    /* free group of aligned units not used by this frame, oldest first */
+    for (i = 0; i + units <= SLOTS_PER_HALF; i++) {
         u32 k, age = 0;
         int ok = 1;
-        for (k = 0; k < n; k++) {
+        for (k = 0; k < units; k++) {
             TexSlot *e = &ts[ts[i + k].valid ? ts[i + k].owner : i + k];
             if (ts[i + k].valid && e->frame == s_frame) {
                 ok = 0;
@@ -568,7 +617,7 @@ static int get_page(u8 cx, u8 cy, u8 tp, u8 n) {
         s_frame_tex_overflow++;
         return -1;
     }
-    for (i = best; i < best + n; i++) {
+    for (i = best; i < best + units; i++) {
         if (ts[i].valid) {
             u32 o = ts[i].owner, k;
             u32 on = ts[o].nslots;
@@ -578,7 +627,7 @@ static int get_page(u8 cx, u8 cy, u8 tp, u8 n) {
             }
         }
     }
-    for (i = best; i < best + n; i++) {
+    for (i = best; i < best + units; i++) {
         ts[i].valid = 1;
         ts[i].head = (u8)(i == best);
         ts[i].owner = (u8)best;
@@ -586,11 +635,15 @@ static int get_page(u8 cx, u8 cy, u8 tp, u8 n) {
     ts[best].cx = cx;
     ts[best].cy = cy;
     ts[best].tp = tp;
-    ts[best].nslots = n;
+    ts[best].nslots = (u8)units;
+    ts[best].nw = nw;
+    ts[best].vh = vh;
+    ts[best].clut = clut;
     ts[best].gen = gen;
     ts[best].age = ++s_age;
     ts[best].frame = s_frame;
-    queue_page(best, cx, cy, tp, n);
+    queue_page(best, cx, cy, tp, nw, vh, clut);
+    *got_vh = vh;
     return (int)best;
 }
 
@@ -601,8 +654,20 @@ static u32 clut_gen(u16 clut, u32 ncolors) {
     return s_region_gen[r0] + (r1 != r0 ? s_region_gen[r1] * 3u : 0u);
 }
 
-static u8 clut_t0(u16 clut) {
-    return ntex_read_pixel((u16)((u32)(clut & 0x3Fu) << 4), (u16)((clut >> 6) & 0x1FFu)) == 0u;
+/* bit 0: entry 0 is 0x0000 (index 0 transparent). bit 1: the polygon's semi-transparency shows: on the PS1 it applies
+ * only to texels with bit 15 set, so a CLUT with no such entry draws opaque even on a semi-transparent primitive; with
+ * both kinds the more common one decides (the DS has one alpha per polygon). */
+static u8 clut_flags(u16 clut, u32 ncolors) {
+    u16 x = (u16)((u32)(clut & 0x3Fu) << 4), y = (u16)((clut >> 6) & 0x1FFu);
+    u32 i, stp = 0, opaque = 0;
+    u8 f = ntex_read_pixel(x, y) == 0u ? 1u : 0u;
+    for (i = 0; i < ncolors; i++) {
+        u16 c = ntex_read_pixel((u16)((x + i) & 1023u), y);
+        if (c & 0x8000u) stp++;
+        else if (c != 0u) opaque++;
+    }
+    if (stp != 0u && stp * 2u >= opaque) f |= 2u;
+    return f;
 }
 
 static void upload_pal(int half, u32 off, u16 clut, u32 ncolors) {
@@ -630,7 +695,7 @@ static int get_pal(u16 clut, int is8, u8 *t0) {
             if (e->valid && e->clut == clut) {
                 if (e->gen != gen) {
                                         queue_pal(idx * 32u, clut, 16u);
-                    e->t0 = clut_t0(clut);
+                    e->t0 = clut_flags(clut, is8 ? 256u : 16u);
                     e->gen = gen;
                 }
                 e->age = ++s_age;
@@ -658,7 +723,7 @@ static int get_pal(u16 clut, int is8, u8 *t0) {
         p[victim].age = ++s_age;
         p[victim].frame = s_frame;
                 queue_pal(victim * 32u, clut, 16u);
-        p[victim].t0 = clut_t0(clut);
+        p[victim].t0 = clut_flags(clut, is8 ? 256u : 16u);
         *t0 = p[victim].t0;
         return (int)(victim * 32u);
     } else {
@@ -669,7 +734,7 @@ static int get_pal(u16 clut, int is8, u8 *t0) {
             if (e->valid && e->clut == clut) {
                 if (e->gen != gen) {
                                         queue_pal(PAL8_BASE + k * 512u, clut, 256u);
-                    e->t0 = clut_t0(clut);
+                    e->t0 = clut_flags(clut, is8 ? 256u : 16u);
                     e->gen = gen;
                 }
                 e->age = ++s_age;
@@ -697,13 +762,13 @@ static int get_pal(u16 clut, int is8, u8 *t0) {
         p[victim].age = ++s_age;
         p[victim].frame = s_frame;
                 queue_pal(PAL8_BASE + victim * 512u, clut, 256u);
-        p[victim].t0 = clut_t0(clut);
+        p[victim].t0 = clut_flags(clut, is8 ? 256u : 16u);
         *t0 = p[victim].t0;
         return (int)(PAL8_BASE + victim * 512u);
     }
 }
 
-int ntex_bind(u16 tpage, u16 clut, u8 umax) {
+int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add, int *voff, int *semi) {
     u8 tp = (u8)((tpage >> 7) & 3u);
     u8 cx = (u8)(tpage & 0xFu);
     u8 cy = (u8)((tpage >> 4) & 1u);
@@ -711,43 +776,60 @@ int ntex_bind(u16 tpage, u16 clut, u8 umax) {
     u32 key;
     int slot, pal = 0;
     u8 t0 = 0;
+    u8 vh = (u8)(((vmin / BAND_ROWS) << 3) | (vmax / BAND_ROWS)), got_vh = 7u;
     u32 tex;
 
     if (tp == 3u) {
         tp = 2u;
     }
-    n = tp == 0u ? 1u : tp == 1u ? 2u : (umax < 64u ? 1u : umax < 128u ? 2u : 4u);
-    key = ((u32)cx) | ((u32)cy << 4) | ((u32)tp << 5) | ((u32)n << 7) | ((tp < 2u ? (u32)clut : 0u) << 16);
+    if (tp == 0u && add) {
+        tp = 3u;   /* internal: the 4bpp page as A3I5 with the CLUT's brightness as alpha (additive blends) */
+    }
+    n = tp == 0u ? 1u : tp == 1u || tp == 3u ? 2u : (umax < 64u ? 1u : umax < 128u ? 2u : 4u);
+    key = ((u32)cx) | ((u32)cy << 4) | ((u32)tp << 5) | ((u32)n << 7) | ((u32)vh << 10) | ((tp != 2u ? (u32)clut : 0u) << 16);
     if (key == s_lb_key && s_lb_gen == s_global_gen && s_lb_frame == s_frame) {
+        *voff = s_lb_voff;
+        *semi = s_lb_semi;
         GFX_TEX_FORMAT = s_lb_tex;
-        if (tp < 2u) GFX_PAL_FORMAT = s_lb_pal;
+        if (tp != 2u) GFX_PAL_FORMAT = s_lb_pal;
         return 1;
     }
-    slot = get_page(cx, cy, tp, n);
-    if (slot < 0) {
-        return 0;
-    }
-    if (tp < 2u) {
+    if (tp != 2u) {
         pal = get_pal(clut, tp == 1u, &t0);
         if (pal < 0) {
             return 0;
         }
+        if (tp == 3u && !(t0 & 2u)) {
+            tp = 0u;   /* no semi-transparent texels: drawn opaque, the plain 4bpp texture */
+            n = 1u;
+        }
     }
-    tex = (((u32)s_back * SLOTS_PER_HALF + (u32)slot) * (SLOT_BYTES >> 3)) | ((u32)TEXTURE_SIZE_256 << 23);
+    slot = get_page(cx, cy, tp, n, vh, clut, &got_vh);
+    if (slot < 0) {
+        return 0;
+    }
+    tex = (((u32)s_back * SLOTS_PER_HALF + (u32)slot) * (SLOT_BYTES >> 3)) |
+          ((u32)TEXTURE_SIZE_256 << 23);
+    *voff = (int)((u32)(got_vh >> 3) * BAND_ROWS);
+    s_lb_voff = *voff;
     if (tp == 0u) {
         tex |= ((u32)TEXTURE_SIZE_256 << 20) | ((u32)GL_RGB16 << 26);
     } else if (tp == 1u) {
         tex |= ((u32)TEXTURE_SIZE_256 << 20) | ((u32)GL_RGB256 << 26);
+    } else if (tp == 3u) {
+        tex |= ((u32)TEXTURE_SIZE_256 << 20) | ((u32)GL_RGB32_A3 << 26);
     } else {
         tex |= ((u32)(n == 1u ? TEXTURE_SIZE_64 : n == 2u ? TEXTURE_SIZE_128 : TEXTURE_SIZE_256) << 20) |
                ((u32)GL_RGBA << 26);
     }
-    if (t0) {
+    if ((t0 & 1u) && tp != 3u) {
         tex |= (u32)GL_TEXTURE_COLOR0_TRANSPARENT;
     }
+    *semi = tp == 3u ? 2 : tp < 2u ? (int)((t0 >> 1) & 1u) : 1;
+    s_lb_semi = *semi;
     GFX_TEX_FORMAT = tex;
     s_lb_tex = tex;
-    if (tp < 2u) {
+    if (tp != 2u) {
         s_lb_pal = ((u32)s_back * PAL_HALF_BYTES + (u32)pal) >> 4;
         GFX_PAL_FORMAT = s_lb_pal;
     }
@@ -768,9 +850,11 @@ void ntex_before_flush(void) {
         map_half_tex(s_back);
         s_back_lcd = 0;
     }
+    s_st.frame_units[0] = s_st.frame_units[1] = s_st.frame_units[2] = s_st.frame_units[3] = 0;
     for (i = 0; i < SLOTS_PER_HALF; i++) {
         if (s_ts[s_back][i].valid && s_ts[s_back][s_ts[s_back][i].owner].frame == s_frame) {
             used++;
+            s_st.frame_units[s_ts[s_back][s_ts[s_back][i].owner].tp]++;
         }
     }
     s_st.frame_slots_used = used;
