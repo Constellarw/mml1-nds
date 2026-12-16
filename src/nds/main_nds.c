@@ -36,6 +36,7 @@ extern void Game_run_frame_loop(void);
  * ticks a frame. Accumulated in 64 bits so the 32-bit counter's 128 s wrap does not matter. */
 #define NDS_TICKS_PER_VBLANK 560190u
 static u32 s_virt_vb;
+volatile u32 g_dbg_virt, g_dbg_real;
 int nds_spu_cd_streaming(void);
 static u32 s_last_ticks;
 static uint64_t s_tick_acc;
@@ -93,6 +94,7 @@ static void on_game_vblank(u32 vblank) {
     nds_prof_poll(s_virt_vb);
     {
         u32 real = real_vblanks();
+        g_dbg_virt = s_virt_vb; g_dbg_real = real;
         if ((s32)(s_virt_vb - real) > 0) {
             u32 t0 = cpuGetTiming();
             while ((s32)(s_virt_vb - real_vblanks()) > 0) {

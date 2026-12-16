@@ -106,7 +106,10 @@ static u32 s_xa_idle;
 static u8 s_xa_mono;
 #define XA_LEN (s_xa_mono ? 2u * XA_RING : XA_RING)
 #define XA_M ((s16 *)s_xa)
-u32 g_xa_starves;   /* debug: CD audio underruns (silence padded) */
+u32 g_xa_starves;
+#if defined(MML1_AUTOPILOT) && defined(MML1_DEBUG_HUD)
+static u32 s_ul[32][4], s_ul_n;   /* debug: underruns (virtual vblank, real vblank at the last frame wait, idle ticks, frames in) */
+#endif   /* debug: CD audio underruns (silence padded) */
 
 /* ---- sound RAM ------------------------------------------------------------------------------------------------- */
 
@@ -532,7 +535,12 @@ static void spu_tick(void) {
         if ((s32)(s_xa_w - s_xa_r) < 256) {
             /* starving: pad with silence so the loop does not replay old audio */
             u32 to = s_xa_r + XA_REFILL;
-            if (s_xa_idle < TICK_HZ / 8u) g_xa_starves++;   /* data came in the last 125 ms: a real underrun */
+            if (s_xa_idle < TICK_HZ / 8u) {
+                g_xa_starves++;   /* data came in the last 125 ms: a real underrun */
+#if defined(MML1_AUTOPILOT) && defined(MML1_DEBUG_HUD)
+                if (s_ul_n < 32u) { extern volatile u32 g_dbg_virt, g_dbg_real; s_ul[s_ul_n][0] = g_dbg_virt; s_ul[s_ul_n][1] = g_dbg_real; s_ul[s_ul_n][2] = s_xa_idle; s_ul[s_ul_n][3] = s_xa_frames; s_ul_n++; }
+#endif
+            }
             if ((s32)(s_xa_w - s_xa_r) < 0) s_xa_w = s_xa_r;
             while ((s32)(to - s_xa_w) > 0) {
                 if (s_xa_mono) {
@@ -979,6 +987,7 @@ void nds_spu_klog_dump(const char *path) {
         fprintf(f, "%u v%u %05x p%04x vl%04x vr%04x pg%u nz%u ch%d\n", (unsigned)k->tick, k->voice, (unsigned)k->start, k->pitch, k->vl, k->vr, k->present, k->nz, (int)(s8)k->ch);
     }
     for (u32 i = 0; i < s_st_n; i++) fprintf(f, "%u STEAL req%03x victim%03x\n", (unsigned)s_st[i].tick, s_st[i].req, s_st[i].victim);
+    for (u32 i = 0; i < s_ul_n; i++) fprintf(f, "UNDER virt %u real %u idle %u frames %u\n", (unsigned)s_ul[i][0], (unsigned)s_ul[i][1], (unsigned)s_ul[i][2], (unsigned)s_ul[i][3]);
     { fprintf(f, "0 MAP "); for (u32 q = 0; q < PAGE_COUNT; q++) fputc(s_page[q] ? 49 : 48, f); fputc(10, f); }
     fclose(f);
 }

@@ -686,6 +686,10 @@ static void submit_polygon(const u32 *words, u32 cmd) {
 }
 
 #if NDS_SPRITE_AA
+/* Only glyphs drawn in a frame whose dialogue box (an untextured subtractive rect at least 64 x 16; the map box is about 37 x 32) came before them get
+ * the pass: on the HUD gauge and digits it cost 2 fps in the corridor (15.95 vs 18.02), though it added about one polygon
+ * per frame there (an extra translucent quad or the depth step it shifted; the cause is not understood). */
+static u32 s_dlg_frame = 0xFFFFFFFFu;
 /* the second pass of small opaque sprites, kept out of line: inlined into submit_rect it cost ~2 fps in the corridor
  * (code layout of the hot rect path), though it adds about one polygon per frame there */
 static __attribute__((noinline)) void sprite_aa_pass(s16 x, s16 y, s16 z, s32 w, s32 h, u32 u0, u32 v0, u8 r, u8 g, u8 b) {
@@ -807,6 +811,9 @@ static void submit_rect(const u32 *words, u32 cmd) {
                 r = 0;
                 g = 0;
                 b = 0;
+#if NDS_SPRITE_AA
+                if (w >= 64 && h >= 16) s_dlg_frame = s_nds_stats.frame_count;   /* the dialogue box */
+#endif
                 a = (u32)(maxc >> 3);
                 if (a == 0u) a = 1u;
                 if (a > 31u) a = 31u;
@@ -869,7 +876,7 @@ static void submit_rect(const u32 *words, u32 cmd) {
     glEnd();
 
 #if NDS_SPRITE_AA
-    if (is_textured && poly_alpha == POLY_ALPHA(31) && w <= 16 && h <= 16) sprite_aa_pass(x, y, z, w, h, u0, v0, r, g, b);
+    if (is_textured && poly_alpha == POLY_ALPHA(31) && w <= 16 && h <= 16 && s_dlg_frame == s_nds_stats.frame_count) sprite_aa_pass(x, y, z, w, h, u0, v0, r, g, b);
 #endif
 
     s_nds_stats.rects_count++;
