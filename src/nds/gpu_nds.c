@@ -689,7 +689,23 @@ static void submit_polygon(const u32 *words, u32 cmd) {
 /* Only glyphs drawn in a frame whose dialogue box (an untextured subtractive rect 64-255 x 16-127: the map box is about 37 x 32, and a full-screen darkening rect is not one) came before them get
  * the pass: on the HUD gauge and digits it cost 2 fps in the corridor (15.95 vs 18.02), though it added about one polygon
  * per frame there (an extra translucent quad or the depth step it shifted; the cause is not understood). */
+#ifndef NDS_DLG_DTCM
+#define NDS_DLG_DTCM 1
+#endif
+#if NDS_DLG_DTCM
+/* in DTCM (uncached, zero-initialised): a new initialised variable in main RAM shifted .data/.bss by 4 bytes and cost
+ * 2 fps in the corridor (data cache line layout of the hot arrays behind it) */
+DTCM_BSS static u32 s_dlg_tag;   /* frame_count + 1 of the last frame with a dialogue box */
+#define DLG_SET() (s_dlg_tag = s_nds_stats.frame_count + 1u)
+#define DLG_NOW() (s_dlg_tag == s_nds_stats.frame_count + 1u)
+#else
 static u32 s_dlg_frame = 0xFFFFFFFFu;
+#define DLG_SET() (s_dlg_frame = s_nds_stats.frame_count)
+#define DLG_NOW() (s_dlg_frame == s_nds_stats.frame_count)
+#endif
+#ifdef NDS_DATA_PAD
+__attribute__((used)) u32 g_data_pad[NDS_DATA_PAD] = {1u};   /* layout experiment */
+#endif
 /* the second pass of small opaque sprites, kept out of line: inlined into submit_rect it cost ~2 fps in the corridor
  * (code layout of the hot rect path), though it adds about one polygon per frame there */
 /* in ITCM: 1.6 KB of code in main RAM here moved the hot submit_polygon / native face code after it and cost 2 fps in
@@ -814,7 +830,7 @@ static void submit_rect(const u32 *words, u32 cmd) {
                 g = 0;
                 b = 0;
 #if NDS_SPRITE_AA
-                { if (w >= 64 && w < 256 && h >= 16 && h < 128) s_dlg_frame = s_nds_stats.frame_count;
+                { if (w >= 64 && w < 256 && h >= 16 && h < 128) DLG_SET();
 #ifdef NDS_DLG_DEBUG
                   { extern u32 g_dlg_dbg; g_dlg_dbg = ((u32)w << 8) | (u32)(h & 255); }
 #endif
@@ -883,9 +899,9 @@ static void submit_rect(const u32 *words, u32 cmd) {
 
 #if NDS_SPRITE_AA
 #ifdef NDS_DLG_DEBUG
-    if (is_textured && poly_alpha == POLY_ALPHA(31) && w <= 16 && h <= 16) { extern u32 g_aa_calls; if (s_dlg_frame == s_nds_stats.frame_count) g_aa_calls++; }
+    if (is_textured && poly_alpha == POLY_ALPHA(31) && w <= 16 && h <= 16) { extern u32 g_aa_calls; if (DLG_NOW()) g_aa_calls++; }
 #endif
-    if (is_textured && poly_alpha == POLY_ALPHA(31) && w <= 16 && h <= 16 && s_dlg_frame == s_nds_stats.frame_count) sprite_aa_pass(x, y, z, w, h, u0, v0, r, g, b);
+    if (is_textured && poly_alpha == POLY_ALPHA(31) && w <= 16 && h <= 16 && DLG_NOW()) sprite_aa_pass(x, y, z, w, h, u0, v0, r, g, b);
 #endif
 
     s_nds_stats.rects_count++;
@@ -1060,6 +1076,9 @@ void nds_gpu_end_frame(void) {
         if (c & (1u << 13)) g_gx_overflows++;
         if (c & (3u << 12)) GFX_CONTROL = c;
     }
+#endif
+#ifdef NDS_SPIN_TEST
+    { for (volatile int i = 0; i < NDS_SPIN_TEST; i++) { } }   /* threshold experiment: a fixed CPU cost per frame */
 #endif
     glFlush(0);
     s_gxq_on = 1;
