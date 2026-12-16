@@ -47,3 +47,18 @@ decompilation (upstream/mml1/src/main, src/ovl) compiled unchanged for ARM9; eve
 - melonDS 1.1 AppImage under Xvfb with DLDI pointing at a FAT32 image holding mml1/mml1_ds.pak and mml1/ovl
   (scripts kept outside the repo). Test builds: make BUILD=build/prof EXTRA_CFLAGS=-DMML1_PROF=<vblank> samples the
   PC at 1 kHz and writes fat:/mml1/prof.bin.
+
+## FPS pass, 2026-12-16 (DS mode, melonDS headless, first-ruin corridor, static view, 68 one-second samples each)
+
+| Build | fps | CPU vb/frame | polys/frame |
+|---|---|---|---|
+| A: 2733f21 (baseline) | 10.9 | 5.48 | 497 |
+| B: + GX command queue during the pending swap, polygon state cache, gp0/ntex_bind/ps1_to_host/OT walk in ITCM | 12.1 | 4.99 | 496 |
+| D: B + inline PS1 pointers in game code (4fd7bf0) | 12.4-12.6 | 4.84-4.87 | 497 |
+| D + draw distance clamp 0x0A00 (NDS_MAP_FAR) | 12.2-12.6 | 4.8-4.9 | 496 (no effect) |
+| D with the map tiles culled entirely (NDS_MAP_FAR=1, test only, walls gone) | 16.3 | 3.73 | 262 |
+
+The last row is an upper bound for a native map/tile renderer: even at zero cost it would reach about 16 fps here.
+About 20 fps would also need native model/actor drawing (wider than the first-ruin PoC that was approved).
+Measured with the perf log (debug builds write fat:/mml1/perf.txt at 340 s: rv-seconds, fps x10, cpu x100, polys).
+Stage transition fatal (0x80100048 not in overlay st00) fixed in 2733f21: sav3 went past it to st03 at ~36 min.
