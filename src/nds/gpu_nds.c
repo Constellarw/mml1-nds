@@ -679,6 +679,41 @@ static void submit_polygon(const u32 *words, u32 cmd) {
     s_frame_dirty = 1;
 }
 
+#if NDS_SPRITE_AA
+/* the second pass of small opaque sprites, kept out of line: inlined into submit_rect it cost ~2 fps in the corridor
+ * (code layout of the hot rect path), though it adds about one polygon per frame there */
+static __attribute__((noinline)) void sprite_aa_pass(s16 x, s16 y, s16 z, s32 w, s32 h, u32 u0, u32 v0, u8 r, u8 g, u8 b) {
+#ifdef NDS_AA_EXP_NOP
+    if (NDS_AA_EXP_NOP) { s_nds_stats.poly_submitted++; return; }
+#endif
+    if (s_nds_stats.poly_submitted + 2u < NDS_MAX_POLYS && s_nds_stats.vtx_submitted + 8u < NDS_MAX_VERTS) {
+
+        /* small opaque sprites (dialogue glyphs, HUD digits): the 320 -> 256 downscale samples every 1.25th texel
+         * column, so a 1-texel stroke in the skipped column vanishes ("t" crossbars, the counters of "e" and "a").
+         * A second, half-transparent copy sampled half a texel to the right puts those columns back at 50%. Its own
+         * polygon ID keeps it drawing over the translucent dialogue box (same-ID translucent pixels are skipped). */
+        const t16 offs = 8;    /* half a texel in 1/16 */
+#ifdef NDS_AA_EXP_FMT
+        glPolyFmt(POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(2) | POLY_DEPTH_TEST_LESS | POLY_MODULATION);
+#else
+        glPolyFmt(POLY_ALPHA(15) | POLY_CULL_NONE | POLY_ID(5) | POLY_DEPTH_TEST_EQUAL | POLY_MODULATION);
+#endif
+        glBegin(GL_QUADS);
+        glColor3b(r, g, b);
+        glTexCoord2t16((t16)(inttot16(u0) + offs), inttot16(v0));
+        emit_gx_vtx(x, y, z);
+        glTexCoord2t16((t16)(inttot16(u0 + w) + offs), inttot16(v0));
+        emit_gx_vtx((s16)(x + w), y, z);
+        glTexCoord2t16((t16)(inttot16(u0 + w) + offs), inttot16(v0 + h));
+        emit_gx_vtx((s16)(x + w), (s16)(y + h), z);
+        glTexCoord2t16((t16)(inttot16(u0) + offs), inttot16(v0 + h));
+        emit_gx_vtx(x, (s16)(y + h), z);
+        glEnd();
+        s_nds_stats.poly_submitted++;
+    }
+}
+#endif
+
 static void submit_rect(const u32 *words, u32 cmd) {
     native_restore();
     int is_textured = ((cmd >> 2) & 1u) != 0u;
@@ -819,27 +854,7 @@ static void submit_rect(const u32 *words, u32 cmd) {
     glEnd();
 
 #if NDS_SPRITE_AA
-    if (is_textured && poly_alpha == POLY_ALPHA(31) && w <= 16 && h <= 16 &&
-        s_nds_stats.poly_submitted + 2u < NDS_MAX_POLYS && s_nds_stats.vtx_submitted + 8u < NDS_MAX_VERTS) {
-        /* small opaque sprites (dialogue glyphs, HUD digits): the 320 -> 256 downscale samples every 1.25th texel
-         * column, so a 1-texel stroke in the skipped column vanishes ("t" crossbars, the counters of "e" and "a").
-         * A second, half-transparent copy sampled half a texel to the right puts those columns back at 50%. Its own
-         * polygon ID keeps it drawing over the translucent dialogue box (same-ID translucent pixels are skipped). */
-        const t16 offs = 8;    /* half a texel in 1/16 */
-        glPolyFmt(POLY_ALPHA(15) | POLY_CULL_NONE | POLY_ID(5) | POLY_DEPTH_TEST_EQUAL | POLY_MODULATION);
-        glBegin(GL_QUADS);
-        glColor3b(r, g, b);
-        glTexCoord2t16((t16)(inttot16(u0) + offs), inttot16(v0));
-        emit_gx_vtx(x, y, z);
-        glTexCoord2t16((t16)(inttot16(u0 + w) + offs), inttot16(v0));
-        emit_gx_vtx((s16)(x + w), y, z);
-        glTexCoord2t16((t16)(inttot16(u0 + w) + offs), inttot16(v0 + h));
-        emit_gx_vtx((s16)(x + w), (s16)(y + h), z);
-        glTexCoord2t16((t16)(inttot16(u0) + offs), inttot16(v0 + h));
-        emit_gx_vtx(x, (s16)(y + h), z);
-        glEnd();
-        s_nds_stats.poly_submitted++;
-    }
+    if (is_textured && poly_alpha == POLY_ALPHA(31) && w <= 16 && h <= 16) sprite_aa_pass(x, y, z, w, h, u0, v0, r, g, b);
 #endif
 
     s_nds_stats.rects_count++;

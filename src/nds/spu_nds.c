@@ -30,9 +30,15 @@
 #define VOICE_CHANNELS 14              /* DS channels 0..13 for voices, 14/15 for CD audio */
 #define RING 1024u                     /* samples per voice ring */
 #define TICK_HZ 200u
-#define XA_RING 8192u                  /* per side: 433 ms at 18,900 Hz (37,800 Hz input is halved, see xa_out) */
+#ifndef XA_RING
+#define XA_RING 8192u
+#endif
+/* XA_RING per side: 433 ms at 18,900 Hz (37,800 Hz input is halved, see xa_out) */
 
-#define XA_LEAD 5600u                  /* jitter buffer (296 ms at 18,900 Hz): the virtual clock writes in bursts of a
+#ifndef XA_LEAD
+#define XA_LEAD 5600u
+#endif
+/* XA_LEAD: jitter buffer (296 ms at 18,900 Hz): the virtual clock writes in bursts of a
                                        * game frame, and a slow 3D frame on the DS takes 80-250 ms */
 #define XA_REFILL 2048u                /* after an underrun, silence this far ahead so new audio lands behind a cushion */
 #define CLK BUS_CLOCK
