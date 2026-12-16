@@ -68,3 +68,4 @@ Note: an SD image from another build must get that build's ovl files (mkimg.sh) 
 Memory regression found 02:25: with inline PS1 pointers (+57 KB code) and a 16 KB GX queue the long run died at ~6 min in the
 first ruin ("pc_coro_new: out of memory for 12288-byte stack", heap 13K). The inline pointers are now off by default
 (INLINE_PS1PTR=0; they gave only +0.3 fps) and the GX queue is 8 KB (it stalls as before when full). Net cost vs 2733f21: +8 KB.
+Long run sav5 on 6c827d9 (02:55): 18 min, no hang; free heap 100K in the ruin corridors, 67K at the boss area.
