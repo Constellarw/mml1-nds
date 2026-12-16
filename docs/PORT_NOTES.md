@@ -65,3 +65,6 @@ Stage transition fatal (0x80100048 not in overlay st00) fixed in 2733f21: sav3 w
 Save/load verified 02:20: saved at the Support Car (Data > Save > card 1: "Cardon Forest 00:14:34", ap8 build), then on the
 final build (4fd7bf0) a fresh SD with that slot1.mcd: title > Continue > card 1 > slot 1 loaded Cardon Forest with the HUD.
 Note: an SD image from another build must get that build's ovl files (mkimg.sh) before reuse, or the boot hangs.
+Memory regression found 02:25: with inline PS1 pointers (+57 KB code) and a 16 KB GX queue the long run died at ~6 min in the
+first ruin ("pc_coro_new: out of memory for 12288-byte stack", heap 13K). The inline pointers are now off by default
+(INLINE_PS1PTR=0; they gave only +0.3 fps) and the GX queue is 8 KB (it stalls as before when full). Net cost vs 2733f21: +8 KB.

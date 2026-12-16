@@ -25,7 +25,7 @@
  * (GXSTAT bit 27) commands go to a RAM queue instead, drained into GXFIFO (one command id per header word) as soon
  * as the engine runs again. POLYGON_ATTR only latches at BEGIN_VTXS, so consecutive polygons with the same format and
  * primitive share one BEGIN (the DS needs no END); COLOR / TEXIMAGE_PARAM / PLTT_BASE are written only on change. */
-#define GXQ_WORDS 4096u
+#define GXQ_WORDS 2048u
 static u32 s_gxq[GXQ_WORDS];
 static u32 s_gxq_n;
 static int s_gxq_on;
