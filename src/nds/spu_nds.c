@@ -108,8 +108,8 @@ u32 g_xa_starves;   /* debug: CD audio underruns (silence padded) */
  * current stage loaded, so it wins over banks from earlier scenes. */
 #ifdef MML1_DEBUG_HUD
 typedef struct { u32 tick, start; u16 pitch, vl, vr; u8 voice, present, nz, ch; } KonLog;
-static KonLog s_kl[3000];
-static struct { u32 tick; u16 req, victim; } s_st[800];
+static KonLog s_kl[256];
+static struct { u32 tick; u16 req, victim; } s_st[64];
 static u32 s_st_n;
 static u32 s_kl_n, s_ticks;
 u32 g_spu_steals, g_spu_konnopage;
@@ -170,7 +170,7 @@ static u8 *page_steal(u32 p) {
     if (pg == NULL) return NULL;
 #ifdef MML1_DEBUG_HUD
     g_spu_steals++;
-    if (s_st_n < 800u) { s_st[s_st_n].tick = s_ticks; s_st[s_st_n].req = (u16)p; s_st[s_st_n].victim = (u16)best; s_st_n++; }
+    if (s_st_n < 64u) { s_st[s_st_n].tick = s_ticks; s_st[s_st_n].req = (u16)p; s_st[s_st_n].victim = (u16)best; s_st_n++; }
 #endif
     if (s_dirty[best]) {
         s_inswap[best] = swap_write(best, pg) ? 1 : 0;
@@ -603,7 +603,7 @@ static void key_on_voice(int i) {
     if (v->rate == 0) return;
     c = chan_alloc(i);
 #ifdef MML1_DEBUG_HUD
-    if (s_kl_n < 3000u) {
+    if (s_kl_n < 256u) {
         KonLog *k = &s_kl[s_kl_n++];
         u32 a0 = v->cur & (PC_SPU_RAM_SIZE - 1u);
         const u8 *pg = s_page[a0 >> PAGE_SHIFT];

@@ -76,6 +76,9 @@ static u32 s_frame_tex_overflow, s_frame_pal_overflow;
 #endif
 #ifdef MML1_DEBUG_HUD
 u32 g_acc_to, g_acc_smax;
+static char s_odump[12288];
+static u32 s_odump_len, s_odump_n;
+void nds_tex_odump(const char *path) { FILE *f = fopen(path, "w"); if (f) { fwrite(s_odump, 1, s_odump_len, f); fclose(f); } }
 u32 g_acc_p4max, g_acc_p8max, g_acc_p4o, g_acc_p8o;
 u32 g_dbg_p4used, g_dbg_p8used, g_dbg_p4o, g_dbg_p8o, g_dbg_p4o_f, g_dbg_p8o_f;
 #endif
@@ -1101,6 +1104,18 @@ void ntex_before_flush(void) {
       for (k = 0; k < PAL4_ENTRIES; k++) if (s_p4[s_back][k].valid && s_p4[s_back][k].frame == s_frame) c4++;
       for (k = 0; k < PAL8_ENTRIES; k++) if (s_p8[s_back][k].valid && s_p8[s_back][k].frame == s_frame) c8++;
       if (c4 > g_acc_p4max) g_acc_p4max = c4; if (c8 > g_acc_p8max) g_acc_p8max = c8; g_acc_p4o += g_dbg_p4o_f; g_acc_p8o += g_dbg_p8o_f; g_dbg_p4used = c4; g_dbg_p8used = c8; g_dbg_p4o = g_dbg_p4o_f; g_dbg_p8o = g_dbg_p8o_f; g_dbg_p4o_f = g_dbg_p8o_f = 0; }
+#endif
+#ifdef MML1_DEBUG_HUD
+    if (s_frame_tex_overflow && s_odump_n < 12u && s_odump_len < sizeof(s_odump) - 2048u) {
+        s_odump_n++;
+        s_odump_len += (u32)snprintf(s_odump + s_odump_len, sizeof(s_odump) - s_odump_len, "F%u over%u:", (unsigned)s_frame, (unsigned)s_frame_tex_overflow);
+        for (i = 0; i < SLOTS_PER_HALF; i++) {
+            TexSlot *e = &s_ts[s_back][i];
+            if (e->valid && e->head && s_odump_len < sizeof(s_odump) - 64u)
+                s_odump_len += (u32)snprintf(s_odump + s_odump_len, sizeof(s_odump) - s_odump_len, " %u:%u,%u,t%u,n%u,b%u-%u,u%u%s", (unsigned)i, e->cx, e->cy, e->tp, e->nw, e->vh >> 3, e->vh & 7, e->nslots, e->frame == s_frame ? "*" : "");
+        }
+        s_odump[s_odump_len++] = 10;
+    }
 #endif
     s_st.frame_slots_used = used;
     DBGC(g_acc_to += s_frame_tex_overflow; if (used > g_acc_smax) g_acc_smax = used;)

@@ -213,3 +213,15 @@ Screens at 300 s match the old build. NATIVE_MAP=0 builds the old path.
   rounds instead of truncating the 7-bit channel volume (low-level voices were up to 12% too quiet).
 - Debug aid: MML1_DEBUG_HUD builds log every key-on (tick, voice, address, pitch, vol, page present) and eviction to
   fat:/mml1/kon.txt at 340 s with MML1_AUTOPILOT.
+
+## WIP (2026-12-16 afternoon): busy-dungeon flicker, XA stutter, dialogue text (real hardware reports)
+- Busy ruin rooms (long.press route, debug HUD): texture slot pool full (S:64) with O:61-81 overflows per frame around
+  240-280 s; polys only 450-650 (far below the 1950 GX cap), so the vanishing geometry/text is texture-slot overflow
+  (late polygons of the ordering table -- Mega Man, HUD, dialogue glyphs -- find no free group and are dropped), not
+  GX polygon/vertex RAM. Dialogue at 280 s showed most glyphs missing in melonDS too. An overflow inventory dump
+  (odump.txt, debug builds) is being collected to see which page types fill the pool.
+- XA: debug HUD shows U (underruns) 11-14 in melonDS already during Roll's lines. Commit 623393f: mono streams use
+  both rings as one 16384-sample ring (866 ms at 18.9 kHz, lead 592 ms) and the virtual clock catches up fully while
+  CD audio streams (no 10-vblank cap, no debt drop), so CD sectors keep real-time pace when frames are slow.
+- Dialogue font: 320->256 nearest sampling drops 1-px strokes (same on melonDS); box translucency in melonDS is fine.
+- Debug builds: log buffers shrunk (kon log 256 entries) after a debug-only out-of-memory with the 24 KB dump buffer.
