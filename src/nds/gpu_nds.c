@@ -34,7 +34,16 @@ static u32 s_gx_tex_cur = 0xFFFFFFFFu, s_gx_pal_cur = 0xFFFFFFFFu;
 static int s_gx_prim_cur = -1;
 u32 g_gxq_peak, g_gxq_overflows;
 
+#ifdef NDS_STALL_DEBUG
+u32 g_stall_ticks[4];
+#define ST_BEGIN() u32 st0_ = cpuGetTiming()
+#define ST_END(k) (g_stall_ticks[k] += cpuGetTiming() - st0_)
+#else
+#define ST_BEGIN()
+#define ST_END(k)
+#endif
 static void gxq_drain(void) {
+    ST_BEGIN();
     u32 i, n = s_gxq_n;
     if (n > g_gxq_peak) g_gxq_peak = n;
     for (i = 0; i < n; i++) {
@@ -42,6 +51,7 @@ static void gxq_drain(void) {
     }
     s_gxq_n = 0;
     s_gxq_on = 0;
+    ST_END(0);
 }
 
 static inline int gxq_queueing(u32 words) {
@@ -56,8 +66,10 @@ static inline int gxq_queueing(u32 words) {
     }
     if (s_gxq_n + words > GXQ_WORDS) {
         g_gxq_overflows++;
+        { ST_BEGIN();
         while (GFX_STATUS & (1u << 27)) {
         }
+        ST_END(2); }
         gxq_drain();
         return 0;
     }
@@ -89,8 +101,10 @@ static inline void gx_cmd2(u32 cmd, u32 p0, u32 p1) {
 /* the swap is about to be issued: nothing may stay queued behind it */
 static void gxq_finish(void) {
     if (s_gxq_on) {
+        ST_BEGIN();
         while (GFX_STATUS & (1u << 27)) {
         }
+        ST_END(1);
         gxq_drain();
     }
 }
@@ -710,7 +724,7 @@ __attribute__((used)) u32 g_data_pad[NDS_DATA_PAD] = {1u};   /* layout experimen
  * (code layout of the hot rect path), though it adds about one polygon per frame there */
 /* in ITCM: 1.6 KB of code in main RAM here moved the hot submit_polygon / native face code after it and cost 2 fps in
  * the corridor (instruction cache sets), whatever the pass itself did */
-ITCM_CODE static __attribute__((noinline)) void sprite_aa_pass(s16 x, s16 y, s16 z, s32 w, s32 h, u32 u0, u32 v0, u8 r, u8 g, u8 b) {
+__attribute__((section(".zitcm_last"), noinline)) static void sprite_aa_pass(s16 x, s16 y, s16 z, s32 w, s32 h, u32 u0, u32 v0, u8 r, u8 g, u8 b) {
 #ifdef NDS_AA_EXP_NOP
     if (NDS_AA_EXP_NOP == 2) return;
     if (NDS_AA_EXP_NOP == 1) { s_nds_stats.poly_submitted++; return; }
@@ -1090,7 +1104,9 @@ void nds_gpu_end_frame(void) {
 #ifdef NDS_SPIN_TEST
     { for (volatile int i = 0; i < NDS_SPIN_TEST; i++) { } }   /* threshold experiment: a fixed CPU cost per frame */
 #endif
+    { ST_BEGIN();
     glFlush(0);
+    ST_END(3); }
     s_gxq_on = 1;
     ntex_after_flush();
     s_nds_stats.frame_count++;
@@ -1210,7 +1226,18 @@ int gpu_soft_read_vram(u32 x, u32 y, u32 w, u32 h, u16 *out) {
     return 0;
 }
 
-ITCM_CODE u32 gpu_soft_gp0(const u32 *words, u32 count) {
+/* Last function in ITCM (section .zitcm_last, placed after every other ITCM function by the linker script): the other ITCM
+ * functions keep their addresses when this big one changes size. The corridor rate in melonDS swings by 2 fps with the
+ * ITCM offset of the hot functions (a dead 32 byte function in front cost it), so edits here must not move them. */
+#ifndef NDS_GP0_LAST
+#define NDS_GP0_LAST 1
+#endif
+#if NDS_GP0_LAST
+__attribute__((section(".zitcm_last")))
+#else
+ITCM_CODE
+#endif
+u32 gpu_soft_gp0(const u32 *words, u32 count) {
     u32 i = 0;
     u32 cmds = 0;
 

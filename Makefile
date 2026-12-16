@@ -157,7 +157,7 @@ $(BUILD)/obj/gen/%.o: $(GEN)/.stamp
 
 $(GEN)/mml1_arm9.ld: $(BLOCKSDS)/sys/crts/ds_arm9.ld src/nds/link/nds_arena.ld
 	@mkdir -p $(GEN)
-	awk 'BEGIN { found = 0; kept = 0 } /\.rodata\.\*/ && !kept { print "        KEEP(*(.rodata.mml1_dsl_exports))"; kept = 1 } /\.noinit[ \t]*\(NOLOAD\)/ && !found { while ((getline line < "src/nds/link/nds_arena.ld") > 0) print line; close("src/nds/link/nds_arena.ld"); found = 1 } { print } END { if (!found || !kept) exit 1; print ""; print "ASSERT(g_arena_end - g_arena <= 0x1000000, \"PS1 arena exceeds 16 MiB 24-bit OT limit\")"; print "ASSERT(ps1ram == g_arena, \"ps1ram must be at start of .ps1arena\")"; print "ASSERT(__end__ >= g_arena_end, \"Heap start (__end__) must follow .ps1arena\")" }' $(BLOCKSDS)/sys/crts/ds_arm9.ld > $@
+	awk 'BEGIN { found = 0; kept = 0; last = 0 } /\.rodata\.\*/ && !kept { print "        KEEP(*(.rodata.mml1_dsl_exports))"; kept = 1 } /\.noinit[ \t]*\(NOLOAD\)/ && !found { while ((getline line < "src/nds/link/nds_arena.ld") > 0) print line; close("src/nds/link/nds_arena.ld"); found = 1 } { print } /\*\.itcm\*\(\.text/ && !last { print "        *(.zitcm_last)"; last = 1 } END { if (!found || !kept || !last) exit 1; print ""; print "ASSERT(g_arena_end - g_arena <= 0x1000000, \"PS1 arena exceeds 16 MiB 24-bit OT limit\")"; print "ASSERT(ps1ram == g_arena, \"ps1ram must be at start of .ps1arena\")"; print "ASSERT(__end__ >= g_arena_end, \"Heap start (__end__) must follow .ps1arena\")" }' $(BLOCKSDS)/sys/crts/ds_arm9.ld > $@
 
 $(BUILD)/arm9.elf: $(MAIN_OBJS) $(RT_OBJS) $(GEN_OBJS) $(GEN)/mml1_arm9.ld src/nds/link/mml1_arm9.specs $(GEN)/.stamp
 	@mkdir -p $(dir $@)

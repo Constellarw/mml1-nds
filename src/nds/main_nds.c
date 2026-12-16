@@ -161,6 +161,9 @@ static void on_game_vblank(u32 vblank) {
                 if (pn < 400u) {
                     pl[pn][0] = (u16)s_fps10; pl[pn][1] = (u16)s_cpu100; pl[pn][2] = (u16)g.last_frame_polys; pl[pn][3] = (u16)(rv / 60u);
                     { extern u32 g_acc_p4max,g_acc_p8max,g_acc_p4o,g_acc_p8o; pl[pn][4]=(u16)g_acc_p4max; pl[pn][5]=(u16)g_acc_p8max; pl[pn][6]=(u16)g_acc_p4o; pl[pn][7]=(u16)g_acc_p8o; { extern u32 g_acc_to,g_acc_smax; pl[pn][8]=(u16)g_acc_to; pl[pn][9]=(u16)g_acc_smax; g_acc_to=g_acc_smax=0; }
+#ifdef NDS_STALL_DEBUG
+                    { extern u32 g_stall_ticks[4]; static u32 sp[4]; u32 q; pl[pn][8] = (u16)(((g_stall_ticks[0] - sp[0]) / 5602u) / d); pl[pn][9] = (u16)(((g_stall_ticks[1] - sp[1] + g_stall_ticks[2] - sp[2]) / 5602u) / d); pl[pn][7] = (u16)(((g_stall_ticks[3] - sp[3]) / 5602u) / d); for (q = 0; q < 4; q++) sp[q] = g_stall_ticks[q]; }
+#endif
 #ifdef NDS_DLG_DEBUG
                     { extern u32 g_dlg_dbg, g_aa_calls; pl[pn][8] = (u16)g_dlg_dbg; pl[pn][9] = (u16)(g_aa_calls > 65535u ? 65535u : g_aa_calls); g_dlg_dbg = 0; g_aa_calls = 0; }
 #endif
