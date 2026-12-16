@@ -444,6 +444,27 @@ static void (*lookup_overlay_fn(int widx, u32 addr, const Mml1OvlDesc **out_desc
         if (slots[widx].desc != NULL && slots[widx].desc != d) {
             return lookup_overlay_fn(widx, addr, out_desc);
         }
+        if (widx == MML1_OVL_STAGE) {
+            /* the window's bytes match no overlay (its data already changed): take the current stage's overlay
+             * (Game_stage, 0x800C1B60) if it has this function */
+            char id[8];
+            u32 word = *(const u32 *)ps1_to_host(window_bases[widx]);
+            snprintf(id, sizeof(id), "st%02x", (unsigned)*(const u8 *)ps1_to_host(0x800C1B60u));
+            if (strcmp(id, d->id) != 0 && nds_ovl_load_by_id(id) == 0 && slots[widx].desc != NULL &&
+                slots[widx].desc != d) {
+                const Mml1OvlDesc *nd = slots[widx].desc;
+                long j = floor_index(nd->table, addr);
+                slots[widx].loaded_tag = word;
+                slots[widx].sig = window_sig((u32)widx);
+                if (j >= 0 && nd->table->entries[j].addr == addr) {
+                    if (out_desc != NULL) {
+                        *out_desc = nd;
+                    }
+                    return nd->table->entries[j].fn;
+                }
+                d = nd;
+            }
+        }
     }
     ps1_fatal("pc_ps1_fn: 0x%08X not in overlay %s (tag 0x%08X)", (unsigned)addr, d->id, (unsigned)slots[widx].loaded_tag);
 }
