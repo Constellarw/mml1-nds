@@ -109,6 +109,22 @@ static inline int tri_size_ok(s16 x0, s16 y0, s16 x1, s16 y1, s16 x2, s16 y2) {
     return !NDS_SIZE_RULE || (xmax - xmin <= 1023 && ymax - ymin <= 511);
 }
 
+/* the quad 0-1-3-2 (PS1 vertex order 0,1,2,3 = top-left, top-right, bottom-left, bottom-right) is strictly convex:
+ * all four turns go the same way and none is degenerate */
+static int quad_convex(const s16 *x, const s16 *y) {
+    static const u8 o[4] = {0, 1, 3, 2};
+    int pos = 0, neg = 0;
+    u32 k;
+    for (k = 0; k < 4u; k++) {
+        u32 a = o[k], b = o[(k + 1u) & 3u], c = o[(k + 2u) & 3u];
+        s32 cr = ((s32)x[b] - x[a]) * ((s32)y[c] - y[b]) - ((s32)y[b] - y[a]) * ((s32)x[c] - x[b]);
+        if (cr > 0) pos++;
+        else if (cr < 0) neg++;
+        else return 0;
+    }
+    return pos == 4 || neg == 4;
+}
+
 u32 g_dbg_semi[8], g_dbg_semi_last[8];   /* debug: textured semi polygons this frame by blend mode (0-3), opaque-demoted (4), 15bpp (5), untextured semi (6) */
 
 static void submit_polygon(const u32 *words, u32 cmd) {
@@ -150,7 +166,7 @@ static void submit_polygon(const u32 *words, u32 cmd) {
         }
     }
 
-    if (s_nds_stats.poly_submitted >= NDS_MAX_POLYS || s_nds_stats.vtx_submitted + nverts >= NDS_MAX_VERTS) {
+    if (s_nds_stats.poly_submitted + 1u >= NDS_MAX_POLYS || s_nds_stats.vtx_submitted + 6u >= NDS_MAX_VERTS) {
         s_nds_stats.poly_dropped_limit++;
         return;
     }
@@ -227,6 +243,23 @@ static void submit_polygon(const u32 *words, u32 cmd) {
         }
     }
     glPolyFmt(poly_alpha | POLY_CULL_NONE | POLY_ID(is_semi ? 1 : 0) | POLY_DEPTH_TEST_LESS | POLY_MODULATION);
+    if (is_quad && !quad_convex(sx, sy)) {
+        /* the DS rasterizes a quad as one polygon, so a concave or self-crossing quad (near-camera geometry after
+         * perspective) draws wrong or not at all; the PS1 draws every quad as the triangles 0-1-2 and 1-3-2 */
+        static const u8 tri_order[6] = {0, 1, 2, 1, 3, 2};
+        glBegin(GL_TRIANGLES);
+        for (k = 0; k < 6u; k++) {
+            u32 vi = tri_order[k];
+            glColor3b(r[vi], g[vi], b[vi]);
+            if (is_textured) glTexCoord2t16(inttot16(u[vi]), inttot16(v[vi]));
+            emit_gx_vtx(sx[vi], sy[vi], z);
+        }
+        glEnd();
+        s_nds_stats.tris_count += 2u;
+        s_nds_stats.poly_submitted += 2u;
+        s_frame_dirty = 1;
+        return;
+    }
     glBegin(is_quad ? GL_QUADS : GL_TRIANGLES);
     if (!is_quad) {
         for (k = 0; k < 3u; k++) {

@@ -290,6 +290,7 @@ static u32 window_sig(u32 kind) {
 static int s_sync_nocache;   /* sync_slot: identify by SHA-1 even when the tag cache has an entry */
 
 /* force: re-check the window even when its first word did not change (after FlushCache: new code was loaded) */
+static int force_single;   /* sync_slot: a code call needs this window; take its only overlay if SHA-1 fails */
 static void sync_slot(u32 kind, int force) {
     u32 word = *(const u32 *)ps1_to_host(window_bases[kind]);
     u32 i, sig;
@@ -313,14 +314,43 @@ static void sync_slot(u32 kind, int force) {
     }
     m_idx = identify_by_sha1(kind);
     if (m_idx < 0) {
-        /* Could be a non-code chunk written temporarily at window base, or the loaded overlay's data after the game
-         * changed it; keep what is loaded until a code call says otherwise */
+        /* The game may have changed data in the window since it was loaded (SHA-1 and signature no longer match):
+         * fall back to the overlay most recently identified with this first word. Otherwise it could be a non-code
+         * chunk written temporarily at window base; keep what is loaded until a code call says otherwise */
         if (slots[kind].desc != NULL && word == slots[kind].loaded_tag) {
             slots[kind].sig = sig;
+            return;
+        }
+        for (i = tag_cache_count; i-- > 0u;) {
+            if (tag_cache[i].kind == kind && tag_cache[i].tag == word) {
+                if (load_manifest_idx((u32)tag_cache[i].manifest_idx, word) != 0) {
+                    ps1_fatal("overlay load failed: %s", last_err);
+                }
+                slots[kind].sig = sig;
+                return;
+            }
+        }
+        if (force_single) {
+            /* a window with a single possible overlay (support): its data is already initialized when code is
+             * first called, so the SHA-1 of the whole image no longer matches */
+            int only = -1, n = 0;
+            for (i = 0; i < g_mml1_ovl_manifest_count; i++) {
+                if (g_mml1_ovl_manifest[i].kind == kind) { only = (int)i; n++; }
+            }
+            if (n == 1) {
+                if (load_manifest_idx((u32)only, word) != 0) {
+                    ps1_fatal("overlay load failed: %s", last_err);
+                }
+                slots[kind].sig = sig;
+            }
         }
         return;
     }
-    if (tag_cache_count < (u32)(sizeof(tag_cache) / sizeof(tag_cache[0]))) {
+    if (tag_cache_count == (u32)(sizeof(tag_cache) / sizeof(tag_cache[0]))) {
+        memmove(&tag_cache[0], &tag_cache[1], (tag_cache_count - 1u) * sizeof(tag_cache[0]));
+        tag_cache_count--;
+    }
+    {
         tag_cache[tag_cache_count].kind = kind;
         tag_cache[tag_cache_count].tag = word;
         tag_cache[tag_cache_count].sig = sig;
@@ -380,7 +410,9 @@ static void (*lookup_overlay_fn(int widx, u32 addr, const Mml1OvlDesc **out_desc
     const Mml1OvlDesc *d;
     long k;
 
+    force_single = 1;
     sync_slot((u32)widx, 0);
+    force_single = 0;
     d = slots[widx].desc;
     if (d == NULL) {
         u32 word = *(const u32 *)ps1_to_host(window_bases[widx]);
