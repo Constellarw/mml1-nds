@@ -159,3 +159,29 @@ Screens at 300 s match the old build. NATIVE_MAP=0 builds the old path.
   the camera/model base changes (the saving the hardware-depth path would give; depth deliberately wrong) is
   corridor 18.04 -> 18.38 and forest 15.60 -> 16.15 fps (60-340 s windows). That is the ceiling of the lever, well
   under the 1.5 fps bar, before paying for OT-slot tracking and 2D-primitive depth mapping, so it was not built.
+
+## HUD flicker (life / weapon gauge pieces dropped on alternate frames)
+- Symptom (mml1_gameplay_fps2.mp4): among the trees of Cardon Forest the dark gauge backing and the ring of the
+  life / weapon gauges were present on every other game frame.
+- Cause: texture-cache slot exhaustion, not the early flush and not the native paths dropping 2D primitives. The
+  texture pool is 64 four-KB units per half; the debug HUD showed S:60-63 used and O:2 (tex overflow) on the flicker
+  frames, D:5 polygons dropped. Page entries are ranges of 32-row bands, and a request that no single entry covered
+  allocated its own range, so one page ended up with overlapping fragments (bands 0-1, 1-1, 1-2, 2-3, 3-3, ...):
+  61 units for a frame whose pages need 45. The HUD sprites are the last primitives of the ordering table, so they
+  were the ones that found no free group.
+- Checks: with NDS_NO_EARLY_FLUSH the overflow was far worse (64/64, 6866 overflows, HUD missing most frames), with
+  NATIVE_MAP=0 it still happened (26 overflows, 13 bad frames), on the old c90496f build it did not show in that
+  route only because it ran slower and never reached the same view. It reproduced 3 of 3 runs on the previous head
+  with a keyscript that walks through the trees (60 fps screen grab, per-unique-frame HUD pixel check).
+- Fix (gpu_tex_nds.c get_page): a new entry takes the hull of the request and the page's entries used in the last
+  8 frames (not those of the current frame), a lookup picks the widest covering entry, and if the hull finds no free
+  group the plain request is tried. Steady-state slots in the forest walk: 61 -> 50-53; overflow events per 340 s
+  run: 1-9 (transients when new pages enter) instead of 244-6866 in the bad runs.
+- Debug counters (pal/tex overflow, slots) are under MML1_DEBUG_HUD; perf.txt got 6 extra columns (p4 max, p8 max,
+  p4 over, p8 over, tex over, slots max per window).
+- Numbers (same session, concurrent runs, +-0.3 fps noise): corridor 17.78 -> 17.35, forest (ks_load) 15.33 ->
+  15.04, forest walk 17.5 -> 17.1-17.5. Release text +292 B (no data/bss change), so Support Car heap stays at the
+  49K of the 55-minute run minus about 0.3K; not re-measured.
+- Verification on the release build (no HUD, no autopilot): 3 forest walks, 60 fps grabs, 2500 unique frames, 1 frame
+  with a missing HUD piece; the 30 s clip /workspace/prints/mml1_hud_fix.mp4 has the HUD in every frame.
+- Release zip rebuilt from this commit (build/rM).
