@@ -134,13 +134,18 @@ u32 nds_ovl_loaded_tag(u32 kind) {
 /* The libnds DSL loader stores only the symbol value for an R_ARM_ABS32 relocation against a main-binary symbol and
  * loses the addend kept in place (tools/dsl_fixups.py), so "table + 0x3C" in an overlay reads as "table". The build
  * writes those relocations to <id>.fix next to the .dsl; add the addends back right after dlopen(). */
+/* the overlay folder under fat:/mml1 (a comparison build can keep its own overlays next to the normal ones) */
+#ifndef NDS_OVL_DIR
+#define NDS_OVL_DIR "ovl"
+#endif
+
 static int apply_ovl_fixups(const char *id, const Mml1OvlDesc *desc) {
     char path[64];
     FILE *f;
     u32 hdr[3], ent[2], i;
     u8 *base;
 
-    snprintf(path, sizeof(path), "fat:/mml1/ovl/%s.fix", id);
+    snprintf(path, sizeof(path), "fat:/mml1/" NDS_OVL_DIR "/%s.fix", id);
     f = fopen(path, "rb");
     if (f == NULL) {
         snprintf(path, sizeof(path), "nitro:/ovl/%s.fix", id);
@@ -181,7 +186,7 @@ static int load_manifest_idx(u32 idx, u32 tag_word) {
 
     nds_ovl_unload_slot(e->kind);
 
-    snprintf(path, sizeof(path), "fat:/mml1/ovl/%s.dsl", e->id);
+    snprintf(path, sizeof(path), "fat:/mml1/" NDS_OVL_DIR "/%s.dsl", e->id);
     h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (h == NULL) {
         snprintf(path, sizeof(path), "nitro:/ovl/%s.dsl", e->id);
