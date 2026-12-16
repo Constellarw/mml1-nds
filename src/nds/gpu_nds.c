@@ -364,6 +364,12 @@ static void native_load_matrix(const s32 *m16) {
     for (int k = 0; k < 16; k++) *(vu32 *)0x04000458u = (u32)m16[k];
 }
 
+#ifndef NDS_FACE_ALIGN
+#define NDS_FACE_ALIGN 0
+#endif
+#if NDS_FACE_ALIGN
+__attribute__((aligned(NDS_FACE_ALIGN)))
+#endif
 void nds_native_face(const u32 *w) {
     u32 w0 = w[0];
     u32 mi = (w0 >> 22) & 63u;
@@ -684,7 +690,8 @@ static void submit_polygon(const u32 *words, u32 cmd) {
  * (code layout of the hot rect path), though it adds about one polygon per frame there */
 static __attribute__((noinline)) void sprite_aa_pass(s16 x, s16 y, s16 z, s32 w, s32 h, u32 u0, u32 v0, u8 r, u8 g, u8 b) {
 #ifdef NDS_AA_EXP_NOP
-    if (NDS_AA_EXP_NOP) { s_nds_stats.poly_submitted++; return; }
+    if (NDS_AA_EXP_NOP == 2) return;
+    if (NDS_AA_EXP_NOP == 1) { s_nds_stats.poly_submitted++; return; }
 #endif
     if (s_nds_stats.poly_submitted + 2u < NDS_MAX_POLYS && s_nds_stats.vtx_submitted + 8u < NDS_MAX_VERTS) {
 
@@ -709,11 +716,19 @@ static __attribute__((noinline)) void sprite_aa_pass(s16 x, s16 y, s16 z, s32 w,
         glTexCoord2t16((t16)(inttot16(u0) + offs), inttot16(v0 + h));
         emit_gx_vtx(x, (s16)(y + h), z);
         glEnd();
+#ifndef NDS_AA_NOCOUNT
         s_nds_stats.poly_submitted++;
+#endif
     }
 }
 #endif
 
+#ifdef NDS_LAYOUT_PAD
+/* layout experiment: unused code of the size of the sprite AA pass */
+__attribute__((noinline, used)) void nds_layout_pad(volatile u32 *p) {
+    for (int i = 0; i < NDS_LAYOUT_PAD; i++) p[i] = p[i + 1] * 3u + (u32)i;
+}
+#endif
 static void submit_rect(const u32 *words, u32 cmd) {
     native_restore();
     int is_textured = ((cmd >> 2) & 1u) != 0u;
