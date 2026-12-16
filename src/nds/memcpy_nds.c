@@ -13,7 +13,14 @@
 #define ITCM_MEMCPY
 #endif
 
+#ifdef NDS_MEMCPY_PLAIN
+void *__real_memcpy(void *restrict dst, const void *restrict src, size_t n);
+#endif
+
 ITCM_MEMCPY void *__wrap_memcpy(void *restrict dst, const void *restrict src, size_t n) {
+#ifdef NDS_MEMCPY_PLAIN
+    return __real_memcpy(dst, src, n);
+#endif
     uintptr_t a = (uintptr_t)dst | (uintptr_t)src;
     if ((a & 3u) == 0u) {
         uint32_t *d = (uint32_t *)dst;

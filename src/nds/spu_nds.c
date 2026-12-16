@@ -30,9 +30,11 @@
 #define VOICE_CHANNELS 14              /* DS channels 0..13 for voices, 14/15 for CD audio */
 #define RING 1024u                     /* samples per voice ring */
 #define TICK_HZ 200u
-#define XA_RING 4096u                  /* per side, 22,050 Hz */
+#define XA_RING 8192u                  /* per side: 217 ms at 37,800 Hz */
 
-#define XA_LEAD 2800u                  /* jitter buffer: the virtual clock writes in bursts of up to a game frame */
+#define XA_LEAD 5600u                  /* jitter buffer (148 ms at 37,800 Hz): the virtual clock writes in bursts of a
+                                       * game frame, and a slow 3D frame on the DS takes 80-150 ms */
+#define XA_REFILL 2048u                /* after an underrun, silence this far ahead so new audio lands behind a cushion */
 #define CLK BUS_CLOCK
 
 static u8 *s_page[PAGE_COUNT];
@@ -409,7 +411,7 @@ static void spu_tick(void) {
         s_xa_rrem = (u32)(t % per);
         if ((s32)(s_xa_w - s_xa_r) < 256) {
             /* starving: pad with silence so the loop does not replay old audio */
-            u32 to = s_xa_r + 512u;
+            u32 to = s_xa_r + XA_REFILL;
             if ((s32)(s_xa_w - s_xa_r) < 0) s_xa_w = s_xa_r;
             while ((s32)(to - s_xa_w) > 0) {
                 s_xa[0][s_xa_w & (XA_RING - 1u)] = 0;
@@ -435,7 +437,7 @@ static void spu_init(void) {
     for (int i = 0; i < VOICE_CHANNELS; i++) s_ch_owner[i] = -1;
     for (int i = 0; i < PC_SPU_VOICES; i++) s_v[i].ch = -1;
     s_last_clk = cpuGetTiming();
-    timerStart(1, ClockDivider_1024, TIMER_FREQ_1024(TICK_HZ), spu_tick);
+    timerStart(1, ClockDivider_1024, TIMER_FREQ_1024((int)TICK_HZ), spu_tick); /* signed: an unsigned rate makes the macro divide unsigned (a 1.5 Hz tick) */
 }
 
 static int chan_alloc(int voice) {
@@ -621,6 +623,14 @@ static inline u8 xa_hw_vol(s32 v) {
 
 /* CD audio at its native rate (37,800 or 18,900 Hz, after the CdMix volume matrix) straight from the XA decoder: the DS
  * channels play that rate directly, so no resampler runs on the ARM9. */
+static void xa_reverse(s16 *a, u32 lo, u32 hi) {
+    while (hi > lo + 1u) {
+        s16 t = a[lo];
+        a[lo++] = a[--hi];
+        a[hi] = t;
+    }
+}
+
 static void xa_write(const s16 *lr, u32 frames, u32 rate) {
     int ime;
     if (lr == NULL || frames == 0 || rate == 0) return;
@@ -648,12 +658,13 @@ static void xa_write(const s16 *lr, u32 frames, u32 rate) {
     DC_FlushRange(s_xa, sizeof(s_xa));
     if (!s_xa_on && s_xa_w >= XA_LEAD) {
         s32 l = s_xa_vol_l < 0 ? 0 : s_xa_vol_l, r = s_xa_vol_r < 0 ? 0 : s_xa_vol_r;
-        static s16 tmp[XA_RING];
-        u32 from = s_xa_w - XA_LEAD;
-        /* play from the oldest buffered sample: rotate it to the ring origin the channels start at */
+        u32 from = (s_xa_w - XA_LEAD) & (XA_RING - 1u);
+        /* play from the oldest buffered sample: rotate it to the ring origin the channels start at (in place, by
+         * three reversals, so no second ring-sized buffer is needed) */
         for (int side = 0; side < 2; side++) {
-            for (u32 k = 0; k < XA_RING; k++) tmp[k] = s_xa[side][(from + k) & (XA_RING - 1u)];
-            memcpy(s_xa[side], tmp, sizeof(tmp));
+            xa_reverse(s_xa[side], 0, from);
+            xa_reverse(s_xa[side], from, XA_RING);
+            xa_reverse(s_xa[side], 0, XA_RING);
         }
         s_xa_w = XA_LEAD;
         s_xa_r = 0;

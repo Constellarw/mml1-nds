@@ -92,7 +92,7 @@ static void on_game_vblank(u32 vblank) {
                 swiWaitForVBlank();
             }
             s_idle_ticks += cpuGetTiming() - t0;
-        } else if ((s32)(real - s_virt_vb) > 8) {
+        } else if ((s32)(real - s_virt_vb) > 16) {
             s_virt_vb = real; /* too far behind: drop the debt rather than run fast later */
         }
     }

@@ -92,6 +92,10 @@ static inline void emit_gx_vtx(s16 sx, s16 sy, s16 z) {
     s_nds_stats.vtx_submitted++;
 }
 
+#ifndef NDS_SIZE_RULE
+#define NDS_SIZE_RULE 1
+#endif
+
 static inline int tri_size_ok(s16 x0, s16 y0, s16 x1, s16 y1, s16 x2, s16 y2) {
     s32 xmin = x0, xmax = x0, ymin = y0, ymax = y0;
     xmin = x1 < xmin ? x1 : xmin;
@@ -102,7 +106,7 @@ static inline int tri_size_ok(s16 x0, s16 y0, s16 x1, s16 y1, s16 x2, s16 y2) {
     ymax = y1 > ymax ? y1 : ymax;
     ymin = y2 < ymin ? y2 : ymin;
     ymax = y2 > ymax ? y2 : ymax;
-    return xmax - xmin <= 1023 && ymax - ymin <= 511;
+    return !NDS_SIZE_RULE || (xmax - xmin <= 1023 && ymax - ymin <= 511);
 }
 
 u32 g_dbg_semi[8], g_dbg_semi_last[8];   /* debug: textured semi polygons this frame by blend mode (0-3), opaque-demoted (4), 15bpp (5), untextured semi (6) */
@@ -183,7 +187,7 @@ static void submit_polygon(const u32 *words, u32 cmd) {
             if (v[k] < vmin) vmin = v[k];
             if (v[k] > vmax) vmax = v[k];
         }
-        if (!ntex_bind(tpage, clut, umax, vmin, vmax, is_semi && (((tpage >> 5) & 1u) != 0u), &voff, &semi)) {
+        if (!ntex_bind(tpage, clut, umax, vmin, vmax, is_semi && (((tpage >> 5) & 1u) != 0u), s_env.e[1], &voff, &semi)) {
             /* no texture slot left this frame: drop the polygon rather than draw it as a white block */
             s_nds_stats.poly_dropped_limit++;
             return;
@@ -350,7 +354,7 @@ static void submit_rect(const u32 *words, u32 cmd) {
         u32 vm = (u32)v0 + (u32)h - 1u;
         int voff = 0, semi = 1;
         if (!ntex_bind(s_tpage_word, clut, (u8)(um > 255u ? 255u : um), v0, (u8)(vm > 255u ? 255u : vm),
-                       is_semi && ((s_tpage_word >> 5) & 1u) != 0u, &voff, &semi)) {
+                       is_semi && ((s_tpage_word >> 5) & 1u) != 0u, s_env.e[1], &voff, &semi)) {
             s_nds_stats.poly_dropped_limit++;
             return;
         }

@@ -521,8 +521,52 @@ static u32 page_gen(u8 cx, u8 cy, u8 n) {
     return g;
 }
 
+/* PS1 texture window (GP0 E2): the texels of the window rectangle, w x h with w = 8 << (n >> 5), h = 8 << (vh >> 5), from
+ * page texel (8 * (n & 31), 8 * (vh & 31)), as a small texture the DS repeats in s and t like the PS1 wraps u and v. */
+static void upload_window(int half, u32 slot, u8 cx, u8 cy, u8 tp, u8 n, u8 vh) {
+    u16 *d = (u16 *)slot_lcd(half, slot);
+    const u32 w = 8u << (n >> 5), h = 8u << (vh >> 5), ox = (u32)(n & 31u) * 8u, oy = (u32)(vh & 31u) * 8u;
+    const u32 bx = (u32)cx * 64u, by = (u32)cy * 256u;
+    u32 x, y;
+    for (y = 0; y < h; y++) {
+        const u16 vy = (u16)((by + ((oy + y) & 255u)) & 511u);
+        if (tp == 4u) {
+            for (x = 0; x < w; x += 4u) {
+                u32 q = 0, k;
+                for (k = 0; k < 4u; k++) {
+                    u32 u = (ox + x + k) & 255u;
+                    u16 wd = ntex_read_pixel((u16)((bx + (u >> 2)) & 1023u), vy);
+                    q |= (u32)((wd >> ((u & 3u) * 4u)) & 15u) << (k * 4u);
+                }
+                *d++ = (u16)q;
+            }
+        } else if (tp == 5u) {
+            for (x = 0; x < w; x += 2u) {
+                u32 q = 0, k;
+                for (k = 0; k < 2u; k++) {
+                    u32 u = (ox + x + k) & 255u;
+                    u16 wd = ntex_read_pixel((u16)((bx + (u >> 1)) & 1023u), vy);
+                    q |= (u32)((wd >> ((u & 1u) * 8u)) & 255u) << (k * 8u);
+                }
+                *d++ = (u16)q;
+            }
+        } else {
+            for (x = 0; x < w; x++) {
+                u16 c = ntex_read_pixel((u16)((bx + ((ox + x) & 255u)) & 1023u), vy);
+                *d++ = c ? (u16)(c | 0x8000u) : 0u;
+            }
+        }
+    }
+    s_st.tex_uploads++;
+    s_st.tex_upload_bytes += w * h * (tp == 4u ? 1u : tp == 5u ? 2u : 4u) / 2u;
+}
+
 static void upload_page(int half, u32 slot, u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut) {
     u32 *dst = slot_lcd(half, slot);
+    if (tp >= 4u) {
+        upload_window(half, slot, cx, cy, tp, n, vh);
+        return;
+    }
     u32 band, r, k;
     const u32 r0 = (u32)(vh >> 3) * BAND_ROWS, r1 = ((u32)(vh & 7u) + 1u) * BAND_ROWS;
     u32 bytes = (r1 - r0) * (tp == 0u ? 128u : tp == 1u || tp == 3u ? 256u : 128u * n);
@@ -608,33 +652,10 @@ static void upload_page(int half, u32 slot, u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u1
 
 static u32 clut_gen(u16 clut, u32 ncolors);
 
-static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 *got_vh) {
+/* take the oldest group of units no polygon of this frame uses and make it a new entry; 0xFFFFFFFF when none is free */
+static u32 alloc_units(u32 units, u8 cx, u8 cy, u8 tp, u8 nw, u8 vh, u16 clut, u32 gen) {
     TexSlot *ts = s_ts[s_back];
-    /* n: 4bpp 1, 8bpp 2, 15bpp regions wide; units for 128 rows: 4bpp 1, 8bpp 2, 15bpp n */
-    const u8 nw = n;
-    const u32 rows_units = tp == 0u ? 1u : tp == 3u ? 2u : (u32)n;
-    const u32 units = rows_units * ((u32)(vh & 7u) - (u32)(vh >> 3) + 1u);
-    u32 gen = tp == 3u ? page_gen(cx, cy, 1u) + clut_gen(clut, 16u) * 7u : page_gen(cx, cy, tp == 1u ? 2u : n);
     u32 i, best = 0xFFFFFFFFu, best_age = 0xFFFFFFFFu;
-
-    for (i = 0; i < SLOTS_PER_HALF; i++) {
-        TexSlot *e = &ts[i];
-        if (tp == 3u && e->clut != clut) {
-            continue;
-        }
-        if (e->valid && e->head && e->cx == cx && e->cy == cy && e->tp == tp && e->nw >= nw &&
-            (e->vh >> 3) <= (vh >> 3) && (e->vh & 7u) >= (vh & 7u)) {
-            if (tp != 3u) gen = page_gen(cx, cy, tp == 1u ? 2u : e->nw);
-            if (e->gen != gen) {
-                queue_page(i, cx, cy, tp, e->nw, e->vh, clut);
-                e->gen = gen;
-            }
-            e->age = ++s_age;
-            e->frame = s_frame;
-            *got_vh = e->vh;
-            return (int)i;
-        }
-    }
     /* free group of aligned units not used by this frame, oldest first */
     for (i = 0; i + units <= SLOTS_PER_HALF; i++) {
         u32 k, age = 0;
@@ -656,7 +677,7 @@ static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 *got_vh) {
     }
     if (best == 0xFFFFFFFFu) {
         s_frame_tex_overflow++;
-        return -1;
+        return best;
     }
     for (i = best; i < best + units; i++) {
         if (ts[i].valid) {
@@ -684,6 +705,65 @@ static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 *got_vh) {
     ts[best].age = ++s_age;
     ts[best].frame = s_frame;
     queue_page(best, cx, cy, tp, nw, vh, clut);
+    return best;
+}
+
+static int get_window(u8 cx, u8 cy, u8 tp, u8 n, u8 vh) {
+    TexSlot *ts = s_ts[s_back];
+    const u32 bytes = (8u << (n >> 5)) * (8u << (vh >> 5)) * (tp == 4u ? 1u : tp == 5u ? 2u : 4u) / 2u;
+    const u32 units = (bytes + SLOT_BYTES - 1u) / SLOT_BYTES;
+    const u32 gen = page_gen(cx, cy, tp == 4u ? 1u : tp == 5u ? 2u : 4u);
+    u32 i;
+    if (units > SLOTS_PER_HALF / 4u) {
+        return -2;  /* too big for a window texture: the caller draws without the window */
+    }
+    for (i = 0; i < SLOTS_PER_HALF; i++) {
+        TexSlot *e = &ts[i];
+        if (e->valid && e->head && e->cx == cx && e->cy == cy && e->tp == tp && e->nw == n && e->vh == vh) {
+            if (e->gen != gen) {
+                queue_page(i, cx, cy, tp, n, vh, 0);
+                e->gen = gen;
+            }
+            e->age = ++s_age;
+            e->frame = s_frame;
+            return (int)i;
+        }
+    }
+    i = alloc_units(units, cx, cy, tp, n, vh, 0, gen);
+    return i == 0xFFFFFFFFu ? -1 : (int)i;
+}
+
+static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 *got_vh) {
+    TexSlot *ts = s_ts[s_back];
+    /* n: 4bpp 1, 8bpp 2, 15bpp regions wide; units for 128 rows: 4bpp 1, 8bpp 2, 15bpp n */
+    const u8 nw = n;
+    const u32 rows_units = tp == 0u ? 1u : tp == 3u ? 2u : (u32)n;
+    const u32 units = rows_units * ((u32)(vh & 7u) - (u32)(vh >> 3) + 1u);
+    u32 gen = tp == 3u ? page_gen(cx, cy, 1u) + clut_gen(clut, 16u) * 7u : page_gen(cx, cy, tp == 1u ? 2u : n);
+    u32 i, best;
+
+    for (i = 0; i < SLOTS_PER_HALF; i++) {
+        TexSlot *e = &ts[i];
+        if (tp == 3u && e->clut != clut) {
+            continue;
+        }
+        if (e->valid && e->head && e->cx == cx && e->cy == cy && e->tp == tp && e->nw >= nw &&
+            (e->vh >> 3) <= (vh >> 3) && (e->vh & 7u) >= (vh & 7u)) {
+            if (tp != 3u) gen = page_gen(cx, cy, tp == 1u ? 2u : e->nw);
+            if (e->gen != gen) {
+                queue_page(i, cx, cy, tp, e->nw, e->vh, clut);
+                e->gen = gen;
+            }
+            e->age = ++s_age;
+            e->frame = s_frame;
+            *got_vh = e->vh;
+            return (int)i;
+        }
+    }
+    best = alloc_units(units, cx, cy, tp, nw, vh, clut, gen);
+    if (best == 0xFFFFFFFFu) {
+        return -1;
+    }
     *got_vh = vh;
     return (int)best;
 }
@@ -809,7 +889,49 @@ static int get_pal(u16 clut, int is8, u8 *t0) {
     }
 }
 
-int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add, int *voff, int *semi) {
+static int get_pal(u16 clut, int is8, u8 *t0);
+
+/* lowest set bit of a 5-bit window mask as a size: mask 0x1C (texels 32..255 replaced) keeps u & 31, a 32-texel window */
+static u32 win_log2(u32 mask) {
+    u32 b = 0;
+    if (mask == 0u) return 5u;     /* no window on this axis: the whole 256 texels */
+    while (!(mask & 1u)) { mask >>= 1; b++; }
+    return b;
+}
+
+static int bind_window(u8 tp, u8 cx, u8 cy, u16 clut, u32 tw, int *voff, int *semi) {
+    const u32 mx = tw & 31u, my = (tw >> 5) & 31u, offx = (tw >> 10) & 31u, offy = (tw >> 15) & 31u;
+    const u32 lw = win_log2(mx), lh = win_log2(my);
+    const u8 wtp = (u8)(4u + tp);
+    const u8 n = (u8)((lw << 5) | ((offx & mx) & 31u));
+    const u8 vh = (u8)((lh << 5) | ((offy & my) & 31u));
+    int slot, pal = 0;
+    u8 t0 = 0;
+    u32 tex;
+    if (tp != 2u) {
+        pal = get_pal(clut, tp == 1u, &t0);
+        if (pal < 0) return 0;
+    }
+    slot = get_window(cx, cy, wtp, n, vh);
+    if (slot == -2) return -1;
+    if (slot < 0) return 0;
+    tex = (((u32)s_back * SLOTS_PER_HALF + (u32)slot) * (SLOT_BYTES >> 3)) | ((u32)lw << 20) | ((u32)lh << 23) |
+          (1u << 16) | (1u << 17) |
+          ((u32)(tp == 0u ? GL_RGB16 : tp == 1u ? GL_RGB256 : GL_RGBA) << 26);
+    if ((t0 & 1u) && tp != 2u) tex |= (u32)GL_TEXTURE_COLOR0_TRANSPARENT;
+    *voff = 0;
+    *semi = tp < 2u ? (int)((t0 >> 1) & 1u) : 1;
+    GFX_TEX_FORMAT = tex;
+    if (tp != 2u) GFX_PAL_FORMAT = ((u32)s_back * PAL_HALF_BYTES + (u32)pal) >> 4;
+    s_lb_key = 0xFFFFFFFFu;
+    return 1;
+}
+
+#ifndef NDS_A3I5
+#define NDS_A3I5 1
+#endif
+
+int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add, u32 texwin, int *voff, int *semi) {
     u8 tp = (u8)((tpage >> 7) & 3u);
     u8 cx = (u8)(tpage & 0xFu);
     u8 cy = (u8)((tpage >> 4) & 1u);
@@ -823,7 +945,14 @@ int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add, int *voff
     if (tp == 3u) {
         tp = 2u;
     }
-    if (tp == 0u && add) {
+    texwin &= 0xFFFFFu;
+    if (texwin) {
+        int r = bind_window(tp, cx, cy, clut, texwin, voff, semi);
+        if (r >= 0) {
+            return r;
+        }
+    }
+    if (tp == 0u && add && NDS_A3I5) {
         tp = 3u;   /* internal: the 4bpp page as A3I5 with the CLUT's brightness as alpha (additive blends) */
     }
     n = tp == 0u ? 1u : tp == 1u || tp == 3u ? 2u : (umax < 64u ? 1u : umax < 128u ? 2u : 4u);
@@ -895,7 +1024,7 @@ void ntex_before_flush(void) {
     for (i = 0; i < SLOTS_PER_HALF; i++) {
         if (s_ts[s_back][i].valid && s_ts[s_back][s_ts[s_back][i].owner].frame == s_frame) {
             used++;
-            s_st.frame_units[s_ts[s_back][s_ts[s_back][i].owner].tp]++;
+            s_st.frame_units[s_ts[s_back][s_ts[s_back][i].owner].tp & 3u]++;
         }
     }
     s_st.frame_slots_used = used;

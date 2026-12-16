@@ -33,12 +33,14 @@ typedef struct {
     void *handle;
     const Mml1OvlDesc *desc;
     u32 loaded_tag;
+    u32 sig;          /* window_sig() of the window when this overlay was matched */
     char id[16];
 } NdsOvlSlot;
 
 typedef struct {
     u32 kind;
     u32 tag;
+    u32 sig;
     s16 manifest_idx;
 } NdsTagCacheEntry;
 
@@ -274,42 +276,67 @@ static int identify_by_sha1(u32 kind) {
     return -1;
 }
 
-static void sync_slot(u32 kind) {
+/* The first word of an overlay is not unique (several stage overlays start with the same word), so an overlay is known
+ * by that word plus a hash of the window's first 256 bytes. */
+static u32 window_sig(u32 kind) {
+    const u32 *w = (const u32 *)ps1_to_host(window_bases[kind]);
+    u32 h = 2166136261u, i;
+    for (i = 0; i < 64u; i++) {
+        h = (h ^ w[i]) * 16777619u;
+    }
+    return h;
+}
+
+static int s_sync_nocache;   /* sync_slot: identify by SHA-1 even when the tag cache has an entry */
+
+/* force: re-check the window even when its first word did not change (after FlushCache: new code was loaded) */
+static void sync_slot(u32 kind, int force) {
     u32 word = *(const u32 *)ps1_to_host(window_bases[kind]);
-    u32 i;
+    u32 i, sig;
     int m_idx;
 
-    if (word == 0 || word == slots[kind].loaded_tag) {
+    if (word == 0 || (!force && word == slots[kind].loaded_tag)) {
         return;
     }
-    for (i = 0; i < tag_cache_count; i++) {
-        if (tag_cache[i].kind == kind && tag_cache[i].tag == word) {
+    sig = window_sig(kind);
+    if (word == slots[kind].loaded_tag && sig == slots[kind].sig) {
+        return;
+    }
+    for (i = 0; i < (s_sync_nocache ? 0u : tag_cache_count); i++) {
+        if (tag_cache[i].kind == kind && tag_cache[i].tag == word && tag_cache[i].sig == sig) {
             if (load_manifest_idx((u32)tag_cache[i].manifest_idx, word) != 0) {
                 ps1_fatal("overlay load failed: %s", last_err);
             }
+            slots[kind].sig = sig;
             return;
         }
     }
     m_idx = identify_by_sha1(kind);
     if (m_idx < 0) {
-        /* Could be a non-code chunk written temporarily at window base; ignore until code call hits */
+        /* Could be a non-code chunk written temporarily at window base, or the loaded overlay's data after the game
+         * changed it; keep what is loaded until a code call says otherwise */
+        if (slots[kind].desc != NULL && word == slots[kind].loaded_tag) {
+            slots[kind].sig = sig;
+        }
         return;
     }
     if (tag_cache_count < (u32)(sizeof(tag_cache) / sizeof(tag_cache[0]))) {
         tag_cache[tag_cache_count].kind = kind;
         tag_cache[tag_cache_count].tag = word;
+        tag_cache[tag_cache_count].sig = sig;
         tag_cache[tag_cache_count].manifest_idx = (s16)m_idx;
         tag_cache_count++;
     }
     if (load_manifest_idx((u32)m_idx, word) != 0) {
         ps1_fatal("overlay load failed: %s", last_err);
     }
+    slots[kind].sig = sig;
 }
 
 void nds_ovl_on_flush_cache(void) {
     u32 k;
     for (k = 0; k < MML1_OVL_WINDOW_COUNT; k++) {
-        sync_slot(k);
+        sync_slot(k, 1);
     }
 }
 
@@ -353,7 +380,7 @@ static void (*lookup_overlay_fn(int widx, u32 addr, const Mml1OvlDesc **out_desc
     const Mml1OvlDesc *d;
     long k;
 
-    sync_slot((u32)widx);
+    sync_slot((u32)widx, 0);
     d = slots[widx].desc;
     if (d == NULL) {
         u32 word = *(const u32 *)ps1_to_host(window_bases[widx]);
@@ -369,6 +396,17 @@ static void (*lookup_overlay_fn(int widx, u32 addr, const Mml1OvlDesc **out_desc
             *out_desc = d;
         }
         return d->table->entries[k].fn;
+    }
+    /* the window may hold different code with the same first words: identify it again before giving up */
+    if (slots[widx].desc == d) {
+        slots[widx].sig = 0;
+        slots[widx].loaded_tag = 0;
+        s_sync_nocache = 1;
+        sync_slot((u32)widx, 1);
+        s_sync_nocache = 0;
+        if (slots[widx].desc != NULL && slots[widx].desc != d) {
+            return lookup_overlay_fn(widx, addr, out_desc);
+        }
     }
     ps1_fatal("pc_ps1_fn: 0x%08X not in overlay %s (tag 0x%08X)", (unsigned)addr, d->id, (unsigned)slots[widx].loaded_tag);
 }

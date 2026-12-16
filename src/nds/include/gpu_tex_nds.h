@@ -52,7 +52,7 @@ u16 ntex_read_pixel(u16 x, u16 y);
 /* *semi: 0 when the texture has no semi-transparent texels (PS1 bit 15), so a semi-transparent primitive draws opaque. */
 /* add: the primitive is semi-transparent with an additive PS1 blend (modes 1, 3): a 4bpp texture with semi-transparent
  * texels then comes back as A3I5 with per-texel alpha from the CLUT brightness and *semi = 2 (draw with full poly alpha). */
-int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add, int *voff, int *semi);
+int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add, u32 texwin, int *voff, int *semi);
 void ntex_unbind(void);
 
 void ntex_before_flush(void);
