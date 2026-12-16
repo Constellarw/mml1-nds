@@ -239,3 +239,17 @@ Screens at 300 s match the old build. NATIVE_MAP=0 builds the old path.
   ~100-175 drops/s (needs more than 64 units). fps in that window is unchanged (12.0 -> 12.1).
 - Not done yet: a filtered font for the 320->256 dialogue downscale (strokes lost to nearest sampling); hardware-only
   opaque dialogue box (looks translucent in melonDS); GX overflow flags in the HUD; the corridor texture warping.
+
+## Part A follow-up (2026-12-16 evening)
+- Dialogue font (d0caf73): small opaque textured sprites (<=16x16: glyphs, HUD digits) get a second 50% pass sampled
+  half a texel to the right, own POLY_ID(5), depth EQUAL, so strokes skipped by the 320->256 nearest downscale come
+  back at half intensity (counters of e/a, t crossbars). Before/after: /workspace/prints/mml1_dialogue_before_after.png.
+  Switch: NDS_SPRITE_AA.
+- Dialogue box opaque on hardware: not reproduced. melonDS (software renderer) draws it translucent; the box is an
+  untextured semi rect (abr 2 -> black, alpha maxc>>3, POLY_ID 2), GL_BLEND is enabled at init and never cleared.
+  Leading suspect is GX timing that melonDS does not model (line buffer underflow): the debug HUD now shows GX polygon
+  /vertex RAM, RDLINES min and the sticky underflow/overflow bits (DISP3DCNT 12/13) on a "GX" line, for a hardware check.
+- XA: perf column 12 = underruns per second. Long route 0-360 s after 623393f: 12 underruns, all at 23-25 s (stream
+  start during the load); none during later dialogue. 0782f7e: XA sectors of other channels are read header-only (24 B
+  instead of 2352 B) while a stream plays, cutting the SD reads of an 8-channel interleave by ~7/8 on slow flashcards.
+- Still open: the 245-265 s room (needs more than 64 texture units, late-polygon priority not done).
