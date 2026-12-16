@@ -70,3 +70,9 @@ first ruin ("pc_coro_new: out of memory for 12288-byte stack", heap 13K). The in
 (INLINE_PS1PTR=0; they gave only +0.3 fps) and the GX queue is 8 KB (it stalls as before when full). Net cost vs 2733f21: +8 KB.
 Long run sav5 on 6c827d9 (02:55): 18 min, no hang; free heap 100K in the ruin corridors, 67K at the boss area.
 sav5 at 03:14: 31.6 min (rv 113813), no hang; past the ruin exit and the flight (st02) into Cardon Forest (st03); free heap 67K flight, 135K inside the Flutter, 71K in the forest.
+sav5 final (03:38): stopped by hand at 51 min (rv 184106), no hang or fatal. Free heap: 100K ruin corridors, 67K boss/flight,
+135K inside the Flutter, 71K Cardon Forest (st03 area 1) at 38 min, 45K with the SUPPORT screen open at 48 min.
+Apple Market not reached (the press route ends at the landing; walking there blind was not attempted).
+Save/load on the final build: saved on 6c827d9 at the Support Car (Talk to Data > Save > card 1 > slot 1, "Cardon Forest
+00:14:34"), then a fresh SD with the release build (same commit) and that slot1.mcd: Continue > card 1 > slot 1 loaded
+Cardon Forest and the player runs under control.
