@@ -745,6 +745,13 @@ ITCM_CODE static __attribute__((noinline)) void sprite_aa_pass(s16 x, s16 y, s16
 }
 #endif
 
+#ifdef NDS_ITCM_PAD
+/* layout experiment: ITCM code of the given size that never runs */
+ITCM_CODE __attribute__((noinline, used)) void nds_itcm_pad(void) {
+    __asm__ volatile(".rept " LIBNDS_STRINGIFY(NDS_ITCM_PAD) "; nop; .endr");
+}
+void (*volatile g_itcm_pad_ref)(void) = nds_itcm_pad;
+#endif
 #ifdef NDS_LAYOUT_PAD
 /* layout experiment: unused code of the size of the sprite AA pass */
 __attribute__((noinline, used)) void nds_layout_pad(volatile u32 *p) {
@@ -1000,6 +1007,9 @@ void nds_gpu_init(void) {
         return;
     }
     s_gpu_inited = 1;
+#ifdef NDS_ITCM_PAD
+    if (g_itcm_pad_ref == (void (*)(void))1) g_itcm_pad_ref();
+#endif
     videoSetMode(MODE_0_3D);
     glInit();
     ntex_init();
