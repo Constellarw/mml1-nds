@@ -757,6 +757,9 @@ static int get_window(u8 cx, u8 cy, u8 tp, u8 n, u8 vh) {
  * and every recent entry of the same page, and a lookup picks the widest entry that covers the request, so the
  * overlapping fragments stop being touched and age out. */
 #define PAGE_HULL_FRAMES 8u
+#ifndef NDS_TEX_CONSOLIDATE
+#define NDS_TEX_CONSOLIDATE 1
+#endif
 
 static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 *got_vh) {
     TexSlot *ts = s_ts[s_back];
@@ -793,7 +796,7 @@ static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 *got_vh) {
             if ((u32)(e->vh & 7u) > hi) hi = (u32)(e->vh & 7u);
         }
     }
-    if (hit != 0xFFFFFFFFu && cn >= 2u && ts[hit].cons_frame != s_frame &&
+    if (NDS_TEX_CONSOLIDATE && hit != 0xFFFFFFFFu && cn >= 2u && ts[hit].cons_frame != s_frame &&
         ((u32)(ts[hit].vh >> 3) > clo || (u32)(ts[hit].vh & 7u) < chi)) {
         /* the page is in use as several overlapping band ranges (each request hits its own fragment, so no hull is
          * ever made and the fragments hold up to 1.5x the units of the page's extent: 63 units for a 41-unit busy

@@ -408,6 +408,9 @@ static void nds_autopilot_init(void) {
  * a third of real time: CD audio starved (gaps of silence), and every vblank-timed thing ran slow. Before each frame
  * wait, move the clock over the real vblanks it lags (as the PS1's own vblank interrupt would have counted them), a
  * few at a time; VSync then returns at once with the real count, as on a PS1 that missed its frame. */
+#ifndef NDS_XA_NOCAP
+#define NDS_XA_NOCAP 1
+#endif
 #ifndef NDS_CATCHUP_MAX
 #define NDS_CATCHUP_MAX 10
 #endif
@@ -432,7 +435,7 @@ static void catch_up_clock(void) {
         s32 debt = (s32)(real_vblanks() - s_virt_vb) - 1;
         if (debt > 0) {
             /* CD audio plays in real time: while it streams, the clock (which delivers its sectors) keeps up fully */
-            if (debt > NDS_CATCHUP_MAX && !nds_spu_cd_streaming()) debt = NDS_CATCHUP_MAX;
+            if (debt > NDS_CATCHUP_MAX && (NDS_XA_NOCAP == 0 || !nds_spu_cd_streaming())) debt = NDS_CATCHUP_MAX;
             pc_clock_advance((u32)debt * PC_CLOCK_VBLANK_TICKS);
         }
     }
