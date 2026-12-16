@@ -42,7 +42,7 @@ static void nm_screen(const s32 *e, s16 *sxy) {
     sxy[1] = (s16)nm_clamp((s32)(((s64)iy * q + (s32)pc_gte.ctrl[25]) >> 16), -0x400, 0x3FF);
 }
 
-static inline __attribute__((always_inline)) int nds_native_entry(u8 *pair, const int mode) {
+static __attribute__((noinline)) int nds_native_entry(u8 *pair, int mode) {
     QuadWork *wk = SPAD(0x100);
     u32 w1 = ((u32 *)pair)[1];
     u32 w0 = ((u32 *)pair)[0];
@@ -270,7 +270,7 @@ int nds_native_entry_mode3(u8 *pair) { return nds_native_entry(pair, 3); }
 /* Native terrain tiles: Tile_draw (subdiv 0) and Tile_draw_subdivided (subdiv 1, the near tiles; no 3 x 3 split, the
  * hardware maps textures in perspective). Same faces, culling, fog, depth cue, uv cells and ordering-table links as the
  * originals; the packet holds the corners' x / z (a tile face is flat: one y) and both uv words. */
-static inline __attribute__((always_inline)) int nds_native_tile_impl(u8 *src, SVECTOR *pos, u32 flags, const int subdiv) {
+static __attribute__((noinline)) int nds_native_tile_impl(u8 *src, SVECTOR *pos, u32 flags, int subdiv) {
     extern TileCell D_800BADB0[];
     TileWork *work = (TileWork *)MEMMAP_PTR(SCRATCHPAD(0x130));
     u32 len = PS1_GET_BYTE_QUAD_WORD(src[0], src[1], src[2], src[3]);

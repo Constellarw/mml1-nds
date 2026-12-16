@@ -93,5 +93,10 @@ Screens at 300 s match the old build. NATIVE_MAP=0 builds the old path.
   - Ruin corridor (272-340 s): baseline 11.80 fps / 5.11 vb/f ->
     mode 2 13.91 / 4.24 -> modes 0/2/3 + tiles 14.59 / 4.11.
   - Cardon Forest after save load (120-340 s): baseline 9.75 fps / 6.02 vb/f
-    -> modes 0/2/3 11.14 / 5.23 (tiles run pending).
+    -> modes 0/2/3 11.14 / 5.23 -> + tiles 11.66 / 5.05.
 - Screens at 300 s match the old build in both scenes.
+- Code size: native paths cost +20 KB over 6c827d9 (text +16 KB, ring +3.6 KB); one shared
+  (noinline) copy of the mode and tile walkers brings it to +15 KB. Free heap at the SUPPORT
+  screen must be re-measured (was 45K on 6c827d9).
+- Profile after tiles (forest): nds_native_face 17%, nds_native_tile 8.5%, memcmp in the
+  matrix snapshot dedup 7%, mode-0 walker 6.7%, remaining GTE (models/actors) ~13%.
