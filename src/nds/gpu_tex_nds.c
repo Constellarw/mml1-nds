@@ -668,6 +668,7 @@ static void upload_page(int half, u32 slot, u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u1
 }
 
 static u32 clut_gen(u16 clut, u32 ncolors);
+static u32 s_last_over_frame = 0x80000000u;   /* last frame the pool ran out: consolidation only runs under pressure */
 
 /* take the oldest group of units no polygon of this frame uses and make it a new entry; 0xFFFFFFFF when none is free */
 static u32 alloc_units(u32 units, u8 cx, u8 cy, u8 tp, u8 nw, u8 vh, u16 clut, u32 gen) {
@@ -694,6 +695,7 @@ static u32 alloc_units(u32 units, u8 cx, u8 cy, u8 tp, u8 nw, u8 vh, u16 clut, u
     }
     if (best == 0xFFFFFFFFu) {
         s_frame_tex_overflow++;
+        s_last_over_frame = s_frame;
         return best;
     }
     for (i = best; i < best + units; i++) {
@@ -796,7 +798,7 @@ static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 *got_vh) {
             if ((u32)(e->vh & 7u) > hi) hi = (u32)(e->vh & 7u);
         }
     }
-    if (NDS_TEX_CONSOLIDATE && hit != 0xFFFFFFFFu && cn >= 2u && ts[hit].cons_frame != s_frame &&
+    if (NDS_TEX_CONSOLIDATE && s_frame - s_last_over_frame < 120u && hit != 0xFFFFFFFFu && cn >= 2u && ts[hit].cons_frame != s_frame &&
         ((u32)(ts[hit].vh >> 3) > clo || (u32)(ts[hit].vh & 7u) < chi)) {
         /* the page is in use as several overlapping band ranges (each request hits its own fragment, so no hull is
          * ever made and the fragments hold up to 1.5x the units of the page's extent: 63 units for a 41-unit busy
