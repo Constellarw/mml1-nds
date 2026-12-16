@@ -19,6 +19,7 @@ DTCM_BSS PcGte pc_gte;
 
 #define DATA pc_gte.data
 #define CTRL pc_gte.ctrl
+extern unsigned int nds_gte_cgen;
 
 enum {
     R_VXY0 = 0, R_VZ0 = 1, R_VZ1 = 3, R_VZ2 = 5, R_RGBC = 6, R_OTZ = 7, R_IR0 = 8, R_IR1 = 9, R_IR2 = 10, R_IR3 = 11,
@@ -209,6 +210,7 @@ static uint32_t flag_canonical(uint32_t v) {
 
 void pc_gte_reset(void) {
     memset(&pc_gte, 0, sizeof(pc_gte));
+    nds_gte_cgen++;
     nds_gte_reset_hints();
 }
 
@@ -258,8 +260,11 @@ void pc_gte_mtc2(uint32_t n, uint32_t v) {
 
 uint32_t pc_gte_cfc2(uint32_t n) { return CTRL[n & 31u]; }
 
+unsigned int nds_gte_cgen;
+
 void pc_gte_ctc2(uint32_t n, uint32_t v) {
     n &= 31u;
+    if (n != C_FLAG) nds_gte_cgen++;
     switch (n) {
     case 4: case 12: case 20:
     case C_H: case C_DQA: case C_ZSF3: case C_ZSF4:

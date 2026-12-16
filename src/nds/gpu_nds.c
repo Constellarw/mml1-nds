@@ -273,13 +273,31 @@ extern NdsGteRegsN pc_gte;
 #define NMTX_RING 64u
 static s32 s_nmtx[NMTX_RING][14];   /* RT (9, 4.12), TR (3), H, OFX | OFY << 16 */
 static u32 s_nmtx_last = 0xFFFFFFFFu;
+static u32 s_nmtx_pending;           /* ring entries taken since the last OT walk */
+u32 g_nmtx_refused;
 const s32 *nds_native_mtx_cur;
 static int s_native_mv;              /* the position matrix is not the identity */
 static s32 s_nbase[4][4];
 static u32 s_nbase_key = 0xFFFFFFFFu;
 u32 g_native_faces;
 
+extern unsigned int nds_gte_cgen;
+static unsigned int s_nmtx_gen = 0xFFFFFFFFu;
+static int s_nmtx_gen_res = -1;
+
+static int native_mtx_snapshot_slow(void);
 int nds_native_mtx_snapshot(void) {
+    /* the GTE control registers have not been written since the last snapshot: same answer */
+    if (nds_gte_cgen == s_nmtx_gen) {
+        if (s_nmtx_gen_res >= 0) nds_native_mtx_cur = s_nmtx[s_nmtx_gen_res];
+        return s_nmtx_gen_res;
+    }
+    s_nmtx_gen = nds_gte_cgen;
+    s_nmtx_gen_res = native_mtx_snapshot_slow();
+    return s_nmtx_gen_res;
+}
+
+static int native_mtx_snapshot_slow(void) {
     s32 t[14];
     const uint32_t *c = pc_gte.ctrl;
     t[0] = (s16)c[0]; t[1] = (s16)(c[0] >> 16); t[2] = (s16)c[1];
@@ -298,6 +316,12 @@ int nds_native_mtx_snapshot(void) {
         nds_native_mtx_cur = s_nmtx[s_nmtx_last];
         return (int)s_nmtx_last;
     }
+    /* every packet built since the last walk still names its ring entry: never wrap over one of them */
+    if (s_nmtx_pending >= NMTX_RING) {
+        g_nmtx_refused++;
+        return -1;
+    }
+    s_nmtx_pending++;
     s_nmtx_last = (s_nmtx_last + 1u) & (NMTX_RING - 1u);
     memcpy(s_nmtx[s_nmtx_last], t, sizeof(t));
     nds_native_mtx_cur = s_nmtx[s_nmtx_last];
@@ -1453,6 +1477,7 @@ ITCM_CODE u32 __wrap_gpu_walk_ot(const u32 *ot) {
     const u32 size = (u32)(g_arena_end - g_arena) & ~3u;
     uintptr_t off = (uintptr_t)ot - (uintptr_t)g_arena;
     u32 delivered = 0, steps = 0;
+    s_nmtx_pending = 0; /* the walk consumes every packet built since the last one */
     if ((uintptr_t)ot < (uintptr_t)g_arena || off >= size || (off & 3u) != 0u || s_tap != NULL) {
         return __real_gpu_walk_ot(ot);
     }

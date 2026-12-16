@@ -68,8 +68,10 @@ static inline __attribute__((always_inline)) unsigned int nds_gte_mfc2_i(unsigne
     if (n == 28 || n == 29) return nds_gte_mfc2_slow(n);
     return pc_gte.data[n];
 }
+extern unsigned int nds_gte_cgen; /* bumped on every control write but FLAG: the native map matrix snapshot cache key */
 static inline __attribute__((always_inline)) void nds_gte_ctc2_i(unsigned int n, unsigned int v) {
     n &= 31u;
+    if (n != 31u) nds_gte_cgen++;
     switch (n) {
     case 4: case 12: case 20: case 26: case 27: case 29: case 30:
         pc_gte.ctrl[n] = (unsigned int)(int32_t)(int16_t)(uint16_t)v;

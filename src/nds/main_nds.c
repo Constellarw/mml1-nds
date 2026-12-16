@@ -157,6 +157,7 @@ static void on_game_vblank(u32 vblank) {
         }
     }
     if ((s_vb_count++ % 30u) == 0u && nds_console_is_active()) {
+        extern u32 g_nmtx_refused;
         NdsGpuStats gs;
         NdsTexStats ts;
         GpuSoftStats ss;
@@ -171,14 +172,14 @@ static void on_game_vblank(u32 vblank) {
         ntex_get_stats(&ts);
         gpu_soft_stats(&ss);
         nds_get_ram_stats(NULL, NULL, NULL, NULL, NULL, &hp_f);
-        printf("\x1b[4;0HFPS:%2u.%u LOGIC:%2u.%u/s SPD:%3u%%\nVB:%-6u FR:%-5u RV:%-6u\nPoly:%-4u Tex:%-4u\nGP0:%-7u Heap:%uK \nOVL:%-6s/%-6s/%-7s\nRM:%08X D:%u\nT:%u/%u S:%u O:%u/%u W:%u\nSND:%uK XA:%uK V:%-2u U:%u\n",
+        printf("\x1b[4;0HFPS:%2u.%u LOGIC:%2u.%u/s SPD:%3u%%\nVB:%-6u FR:%-5u RV:%-6u\nPoly:%-4u Tex:%-4u R:%-4u\nGP0:%-7u Heap:%uK \nOVL:%-6s/%-6s/%-7s\nRM:%08X D:%u\nT:%u/%u S:%u O:%u/%u W:%u\nSND:%uK XA:%uK V:%-2u U:%u\n",
                (unsigned)(s_fps10 / 10u), (unsigned)(s_fps10 % 10u),
                (unsigned)(s_lps10 / 10u), (unsigned)(s_lps10 % 10u), (unsigned)s_spd,
                (unsigned)s_vb_count,
                (unsigned)gs.frame_count,
                (unsigned)real_vblanks(),
                (unsigned)gs.last_frame_polys,
-               (unsigned)ts.tex_uploads,
+               (unsigned)ts.tex_uploads, (unsigned)g_nmtx_refused,
                (unsigned)ss.commands,
                (unsigned)(hp_f / 1024u),
                stg ? stg->id : "--",
