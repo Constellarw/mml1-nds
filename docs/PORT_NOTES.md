@@ -83,3 +83,15 @@ with the 16-bit world corners; gpu_nds.c draws it with a 4x4 position matrix (ha
 perspective-correct texturing) at the painter depth of its walk position. No 3x3 split of near faces any more.
 Ruin corridor (ctl.press, 272-340 s): 11.8 fps / 5.11 vb/f / 497 polys (6c827d9) -> 13.9 fps / 4.24 vb/f / 413 polys.
 Screens at 300 s match the old build. NATIVE_MAP=0 builds the old path.
+
+### Native map step 1b: modes 0/3 and terrain tiles (2026-12-16)
+- Model_draw_entry_mode0/mode3 now use the same native GX packet as mode 2
+  (kind 0). Tile_draw and Tile_draw_subdivided emit kind 1 (quad) / kind 2
+  (tri) native packets: x/z per corner, shared y, uv words; the GPU walker
+  loads the per-frame GTE matrix and lets the hardware project and clip.
+- Melon DS-mode, debug HUD build, averages from perf.txt:
+  - Ruin corridor (272-340 s): baseline 11.80 fps / 5.11 vb/f ->
+    mode 2 13.91 / 4.24 -> modes 0/2/3 + tiles 14.59 / 4.11.
+  - Cardon Forest after save load (120-340 s): baseline 9.75 fps / 6.02 vb/f
+    -> modes 0/2/3 11.14 / 5.23 (tiles run pending).
+- Screens at 300 s match the old build in both scenes.

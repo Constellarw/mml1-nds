@@ -330,9 +330,8 @@ void nds_native_face(const u32 *w) {
     u32 mi = (w0 >> 22) & 63u;
     int is_semi = (int)((w0 >> 21) & 1u);
     u16 clut = (u16)(w[1] >> 16), tpage = (u16)w[1];
-    extern u8 g_arena[];
-    const u32 *col = (const u32 *)(g_arena + (w[2] & 0xFFFFFFu));
-    u32 z2 = col[0], z3 = col[1];
+    u32 kind = (w0 >> 15) & 3u;
+    u32 z2, z3;
     u8 u[4], v[4];
     s16 vx[4], vy[4], vz[4];
     u8 cr, cg, cb;
@@ -372,18 +371,32 @@ void nds_native_face(const u32 *w) {
         m16[i * 4 + 2] = (s32)(((s64)s_nbase[i][3] * zp) >> 12);
         m16[i * 4 + 3] = s_nbase[i][3];
     }
+    if (kind == 0u) {
+        /* map model face: uv words behind the colour-list pointer, corners as x, y, z halfwords */
+        extern u8 g_arena[];
+        const u32 *col = (const u32 *)(g_arena + (w[2] & 0xFFFFFFu));
+        z2 = col[0]; z3 = col[1];
+        vx[0] = (s16)w[3]; vy[0] = (s16)(w[3] >> 16); vz[0] = (s16)w[4];
+        vx[1] = (s16)(w[4] >> 16); vy[1] = (s16)w[5]; vz[1] = (s16)(w[5] >> 16);
+        vx[2] = (s16)w[6]; vy[2] = (s16)(w[6] >> 16); vz[2] = (s16)w[7];
+        vx[3] = (s16)(w[7] >> 16); vy[3] = (s16)w[8]; vz[3] = (s16)(w[8] >> 16);
+    } else {
+        /* terrain tile face (1 quad, 2 triangle): uv words in place, corners as x, z halfwords and one y */
+        z2 = w[2]; z3 = w[8];
+        for (k = 0; k < 4u; k++) {
+            vx[k] = (s16)w[3 + k];
+            vz[k] = (s16)(w[3 + k] >> 16);
+            vy[k] = (s16)w[7];
+        }
+    }
     u[0] = (u8)z2; v[0] = (u8)(z2 >> 8); u[1] = (u8)(z2 >> 16); v[1] = (u8)(z2 >> 24);
     u[2] = (u8)z3; v[2] = (u8)(z3 >> 8); u[3] = (u8)(z3 >> 16); v[3] = (u8)(z3 >> 24);
-    vx[0] = (s16)w[3]; vy[0] = (s16)(w[3] >> 16); vz[0] = (s16)w[4];
-    vx[1] = (s16)(w[4] >> 16); vy[1] = (s16)w[5]; vz[1] = (s16)(w[5] >> 16);
-    vx[2] = (s16)w[6]; vy[2] = (s16)(w[6] >> 16); vz[2] = (s16)w[7];
-    vx[3] = (s16)(w[7] >> 16); vy[3] = (s16)w[8]; vz[3] = (s16)(w[8] >> 16);
     s_tpage_word = tpage;
     s_env.e[0] = (0xE1u << 24) | ((u32)tpage & 0x9FFu);
     {
         u8 umax = 0, vmin = 255, vmax = 0;
         int voff = 0, semi = 1;
-        for (k = 0; k < 4u; k++) {
+        for (k = 0; k < (kind == 2u ? 3u : 4u); k++) {
             if (u[k] > umax) umax = u[k];
             if (v[k] < vmin) vmin = v[k];
             if (v[k] > vmax) vmax = v[k];
@@ -424,12 +437,14 @@ void nds_native_face(const u32 *w) {
     native_load_matrix(m16);
     s_native_mv = 1;
     glPolyFmt(poly_alpha | POLY_CULL_NONE | POLY_ID(is_semi ? 1 : 0) | POLY_DEPTH_TEST_LESS | POLY_MODULATION);
-    glBegin(GL_QUADS);
+    glBegin(kind == 2u ? GL_TRIANGLES : GL_QUADS);
     glColor3b(cr, cg, cb);
     {
         static const u8 order[4] = {0, 1, 3, 2};
-        for (k = 0; k < 4u; k++) {
-            u32 vi = order[k];
+        static const u8 order3[3] = {0, 1, 2};
+        const u8 *ord = kind == 2u ? order3 : order;
+        for (k = 0; k < (kind == 2u ? 3u : 4u); k++) {
+            u32 vi = ord[k];
             glTexCoord2t16(inttot16(u[vi]), inttot16(v[vi]));
             glVertex3v16(vx[vi], vy[vi], vz[vi]);
         }

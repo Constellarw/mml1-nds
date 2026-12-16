@@ -1,8 +1,55 @@
-diff --git a/src/main/game_800203A8.c b/src/main/game_800203A8.c
-index b27d4a4..3ae426e 100644
 --- a/src/main/game_800203A8.c
 +++ b/src/main/game_800203A8.c
-@@ -2726,8 +2726,16 @@ void Model_draw_block_mode2(u8 *block, s32 depth) {
+@@ -717,7 +717,15 @@
+  * (0x3C). flags: bit 0 turns the tile by 90 degrees and bit 1 by 180, bits 2..6 pick the TileCell row, bit 7 takes the tile's own UVs and CLUT, bit 15 the
+  * tile's UVs with that row's cells. Culled faces are skipped. */
+ /* FAKEMATCH(ps1-split, edited body): the tile's words behind the callers' byte pointer (PS1_GET_BYTE_QUAD_WORD), the scratchpad words (PS1_GET_SCRATCH_WORD, PS1_SET_SCRATCH_WORD) and two locals left unset on a path (PS1_RESIDUE): user 2026-11-19 R1/R2, 2026-12-02 FP6-Q1 (a); functest src/pc/functest/Tile_faces.c. */
++#ifdef NDS_NATIVE_MAP
++int nds_native_tile(u8 *src, SVECTOR *pos, u32 flags);
++#endif
+ void Tile_draw(u8 *src, SVECTOR *pos, u32 flags) {
++#ifdef NDS_NATIVE_MAP
++    if (nds_native_tile(src, pos, flags)) {
++        return;
++    }
++#endif
+     extern TileCell D_800BADB0[];
+     TileWork *work = (TileWork *)MEMMAP_PTR(SCRATCHPAD(0x130));
+     s32 nclip;
+@@ -971,7 +979,15 @@
+ /* Tile_draw for a tile near the camera: a face of a tile with its own UVs (flags bit 7) goes to Tile_split_quad, which reads it from the scratchpad, links its
+  * packets and returns the one that heads the chain. A culled one-sided quad ends the whole list. */
+ /* FAKEMATCH(ps1-split, edited body): the tile's words behind the callers' byte pointer (PS1_GET_BYTE_QUAD_WORD), the scratchpad words (PS1_GET_SCRATCH_WORD, PS1_SET_SCRATCH_WORD) and two locals left unset on a path (PS1_RESIDUE): user 2026-11-19 R1/R2, 2026-12-02 FP6-Q1 (a); functest src/pc/functest/Tile_faces.c. */
++#ifdef NDS_NATIVE_MAP
++int nds_native_tile_subdivided(u8 *src, SVECTOR *pos, u32 flags);
++#endif
+ void Tile_draw_subdivided(u8 *src, SVECTOR *pos, u32 flags) {
++#ifdef NDS_NATIVE_MAP
++    if (nds_native_tile_subdivided(src, pos, flags)) {
++        return;
++    }
++#endif
+     extern TileCell D_800BADB0[];
+     TileWork *work = (TileWork *)MEMMAP_PTR(SCRATCHPAD(0x130));
+     s32 nclip;
+@@ -1875,8 +1891,16 @@
+  * still runs culling. The PS1 code would then link through address 1 (0x80024588) or hand slot 1 to Model_split_quad (scratch 0x13C, 0x800244F8): an address
+  * error, which the game's data never causes. The PC build skips those two steps of such a face (PC_HOOK(model_chain_no_head), include/pc_hooks.h). */
+ /* FAKEMATCH(frame-pad, edited body): pad[0..1] are never used: they give the frame's two empty words at sp+0x10 / sp+0x14, which Model_split_quad (this file) has live at the same offsets in its own frame */
++#ifdef NDS_NATIVE_MAP
++int nds_native_entry_mode0(u8 *pair);
++#endif
+ void Model_draw_entry_mode0(u8 *pair) {
+     QuadWork *wk = SPAD(0x100); /* the asm's base register s0 */
++#ifdef NDS_NATIVE_MAP
++    if (nds_native_entry_mode0(pair)) {
++        return;
++    }
++#endif
+     s32 pad[2]; /* never used: the frame's two words at sp+0x10 / sp+0x14 (the frame-pad device above) */
+     s32 opz, z0, z1, z2, z3; /* NCLIP's result and SZ0..SZ3 (z0 then the depth; z1 first holds each corner word, z2 / z3 last the uv words) */
+     u32 w1 = ((u32 *)pair)[1]; /* the face list word; then the clut / tpage word; then, ahead of the loop, the link mask (one register in the asm) */
+@@ -2726,8 +2750,16 @@
   * still runs culling. The PS1 code would then link through address 1 (0x80026184) or hand slot 1 to Model_split_quad (scratch 0x13C, 0x800260F4): an address
   * error, which the game's data never causes. The PC build skips those two steps of such a face (PC_HOOK(model_chain_no_head), include/pc_hooks.h). */
  /* FAKEMATCH(frame-pad, edited body): pad[0..1] are never used: they give the frame's two empty words at sp+0x10 / sp+0x14, which Model_split_quad (this file) has live at the same offsets in its own frame */
@@ -19,7 +66,7 @@ index b27d4a4..3ae426e 100644
      s32 pad[2]; /* never used: the frame's two words at sp+0x10 / sp+0x14 (the frame-pad device above) */
      s32 opz, z0, z1, z2, z3; /* NCLIP's result and SZ0..SZ3 (z0 then the depth; z1 first holds each corner word, z2 / z3 last the uv words) */
      u32 w1 = ((u32 *)pair)[1]; /* the face list word; then the clut / tpage word; then, ahead of the loop, the link mask (one register in the asm) */
-@@ -2981,6 +2989,11 @@ void Model_draw_entry_mode2(u8 *pair) {
+@@ -2981,6 +3013,11 @@
          col += 2;
      }
  }
@@ -31,3 +78,20 @@ index b27d4a4..3ae426e 100644
  #undef FL_BIT
  #undef SHL
  #undef UB
+@@ -3286,8 +3323,16 @@
+ /* A chained face with no head face drawn yet (head 1) still runs culling; the PS1 code would then link through address 1 or hand slot 1 to
+  * Model_split_quad (an address error the game's data never causes), and the PC build skips those two steps (PC_HOOK(model_chain_no_head)). */
+ /* FAKEMATCH(frame-pad, edited body): pad[0..1] are never used: they give the frame's two empty words at sp+0x10 / sp+0x14, which Model_split_quad (this file) has live at the same offsets in its own frame */
++#ifdef NDS_NATIVE_MAP
++int nds_native_entry_mode3(u8 *pair);
++#endif
+ void Model_draw_entry_mode3(u8 *pair) {
+     QuadWork *work = SPAD(0x100); /* the asm's base register s0 */
++#ifdef NDS_NATIVE_MAP
++    if (nds_native_entry_mode3(pair)) {
++        return;
++    }
++#endif
+     s32 pad[2]; /* never used: the frame's two words at sp+0x10 / sp+0x14 (the frame-pad device above) */
+     s32 clip_area, depth_or_sz0, corner_or_sz1, uv_or_sz2, uv_or_sz3; /* NCLIP's result and SZ0..SZ3 (depth_or_sz0 then the depth; corner_or_sz1 first holds each corner word, uv_or_sz2 / uv_or_sz3 last the uv words) */
+     u32 word1 = ((u32 *)pair)[1]; /* the face list word; then the clut / tpage word; then, ahead of the loop, the link mask (one register in the asm) */

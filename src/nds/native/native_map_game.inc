@@ -42,7 +42,7 @@ static void nm_screen(const s32 *e, s16 *sxy) {
     sxy[1] = (s16)nm_clamp((s32)(((s64)iy * q + (s32)pc_gte.ctrl[25]) >> 16), -0x400, 0x3FF);
 }
 
-int nds_native_entry_mode2(u8 *pair) {
+static inline __attribute__((always_inline)) int nds_native_entry(u8 *pair, const int mode) {
     QuadWork *wk = SPAD(0x100);
     u32 w1 = ((u32 *)pair)[1];
     u32 w0 = ((u32 *)pair)[0];
@@ -126,10 +126,18 @@ int nds_native_entry_mode2(u8 *pair) {
             opz = det > 0 ? 1 : (det < 0 ? -1 : 0);
         }
         SW(0x14C) = fl;
-        if (opz == 0) {
-            goto cull;
-        }
-        if (opz < 0 && FL_BIT(fl, 30)) {
+        if (mode == 2) {
+            if (opz == 0) {
+                goto cull;
+            }
+            if (opz < 0 && FL_BIT(fl, 30)) {
+                opz = 1;
+            }
+        } else if (opz <= 0) {
+            /* modes 0 / 3: a back (or edge-on) face only when two-sided, then drawn as a front face */
+            if (!FL_BIT(fl, 30)) {
+                goto cull;
+            }
             opz = 1;
         }
         /* off screen: every corner beyond the same edge (corners behind the eye count as beyond none) */
@@ -184,7 +192,7 @@ int nds_native_entry_mode2(u8 *pair) {
         if (fl < 0 && FL_BIT(fl, 27)) {
             z0 = 0x3E80;
         }
-        if (opz < 0) {
+        if (mode == 2 && opz < 0) {
             if (!((s32)SW(0x1C0) < near) || FL_BIT(fl, 24)) {
                 goto cull;
             }
@@ -197,7 +205,7 @@ int nds_native_entry_mode2(u8 *pair) {
         if (FL_BIT(fl, 29) && near >= 0x181) {
             goto draw;
         }
-        if (fl > 0 && far < (s32)SW(0x1C0)) {
+        if (mode == 2 && fl > 0 && far < (s32)SW(0x1C0)) {
             /* a face nearer than the player over the middle of the screen goes see-through (scratchpad 0x7C) */
             s16 s[4][2];
             for (int k = 0; k < 4; k++) nm_screen(e[k], s[k]);
@@ -253,3 +261,217 @@ int nds_native_entry_mode2(u8 *pair) {
     }
     return 1;
 }
+
+int nds_native_entry_mode2(u8 *pair) { return nds_native_entry(pair, 2); }
+int nds_native_entry_mode0(u8 *pair) { return nds_native_entry(pair, 0); }
+int nds_native_entry_mode3(u8 *pair) { return nds_native_entry(pair, 3); }
+
+
+/* Native terrain tiles: Tile_draw (subdiv 0) and Tile_draw_subdivided (subdiv 1, the near tiles; no 3 x 3 split, the
+ * hardware maps textures in perspective). Same faces, culling, fog, depth cue, uv cells and ordering-table links as the
+ * originals; the packet holds the corners' x / z (a tile face is flat: one y) and both uv words. */
+static inline __attribute__((always_inline)) int nds_native_tile_impl(u8 *src, SVECTOR *pos, u32 flags, const int subdiv) {
+    extern TileCell D_800BADB0[];
+    TileWork *work = (TileWork *)MEMMAP_PTR(SCRATCHPAD(0x130));
+    u32 len = PS1_GET_BYTE_QUAD_WORD(src[0], src[1], src[2], src[3]);
+    u32 lst = PS1_GET_BYTE_QUAD_WORD(src[4], src[5], src[6], src[7]);
+    u32 n = lst >> 24;
+    u32 *corner = PS1_KUSEG_P(u32, lst & PSX_TAG_ADDR_MASK) + TILE_FACE_CORNER_WORD;
+    TileUv *uv = PS1_KUSEG_P(TileUv, len & PSX_TAG_ADDR_MASK);
+    s32 sc74 = *(u8 *)MEMMAP_PTR(SCRATCHPAD(0x74));
+    s32 shift = (len >> 28) + sc74;
+    s32 x, y, z;
+    u32 head = 0, tile_cell = 0;
+    s32 mtx = nds_native_mtx_snapshot();
+    const s32 *m;
+    s32 ofx, ofy, hh;
+
+    if (mtx < 0) {
+        return 0;
+    }
+    m = nds_native_mtx_cur;
+    hh = (s32)(pc_gte.ctrl[26] & 0xFFFFu);
+    ofx = (s32)pc_gte.ctrl[24] >> 16;
+    ofy = (s32)pc_gte.ctrl[25] >> 16;
+    if (flags << 24 > 0x7FFFFFFF) {
+        work->attr = PS1_GET_BYTE_QUAD_WORD(src[-4], src[-3], src[-2], src[-1]);
+    } else {
+        tile_cell = D_800BADB0[flags >> 2 & 0x1F].attr;
+        work->uv[0] = D_800BADB0[flags >> 2 & 0x1F].cells;
+        work->attr = (tile_cell & 0xFFFF0000) | 0x1D;
+        tile_cell &= 0xFF;
+    }
+    work->clut = work->attr & 0xFFFF0000;
+    work->page = work->attr << 16;
+    x = (s32)PS1_SLLV((u32)pos->vx, sc74);
+    y = (s32)PS1_SLLV((u32)pos->vy, sc74);
+    z = (s32)PS1_SLLV((u32)pos->vz, sc74);
+    while (n != 0) {
+        u32 c0 = corner[0], c1 = corner[1], c2 = corner[2];
+        u32 face_flags = corner[TILE_FACE_FLAGS_WORD - TILE_FACE_CORNER_WORD];
+        int tri = TILE_FACE_TRI(face_flags) ? 1 : 0;
+        int nv = tri ? 3 : 4;
+        s16 vx[4], vz[4], vy = (s16)y;
+        s32 e[4][3], zz[4];
+        s32 z0, far;
+        u32 colour, z2, z3, word, *p, slot;
+
+        n--;
+        if (flags & 1) {
+            vz[0] = (s16)-(s32)PS1_SLLV((u32)TILE_CORNER_BYTE(c0, 0), shift);
+            vx[0] = (s16)PS1_SLLV((u32)TILE_CORNER_BYTE(c0, 2), shift);
+            vz[1] = (s16)-(s32)PS1_SLLV((u32)TILE_CORNER_BYTE(c0, 3), shift);
+            vx[1] = (s16)PS1_SLLV((u32)TILE_CORNER_BYTE(c1, 1), shift);
+            vz[2] = (s16)-(s32)PS1_SLLV((u32)TILE_CORNER_BYTE(c1, 2), shift);
+            vx[2] = (s16)PS1_SLLV((u32)TILE_CORNER_BYTE(c2, 0), shift);
+            vz[3] = (s16)-(s32)PS1_SLLV((u32)TILE_CORNER_BYTE(c2, 1), shift);
+            vx[3] = (s16)PS1_SLLV((u32)TILE_CORNER_BYTE(c2, 3), shift);
+        } else {
+            vx[0] = (s16)PS1_SLLV((u32)TILE_CORNER_BYTE(c0, 0), shift);
+            vz[0] = (s16)PS1_SLLV((u32)TILE_CORNER_BYTE(c0, 2), shift);
+            vx[1] = (s16)PS1_SLLV((u32)TILE_CORNER_BYTE(c0, 3), shift);
+            vz[1] = (s16)PS1_SLLV((u32)TILE_CORNER_BYTE(c1, 1), shift);
+            vx[2] = (s16)PS1_SLLV((u32)TILE_CORNER_BYTE(c1, 2), shift);
+            vz[2] = (s16)PS1_SLLV((u32)TILE_CORNER_BYTE(c2, 0), shift);
+            vx[3] = (s16)PS1_SLLV((u32)TILE_CORNER_BYTE(c2, 1), shift);
+            vz[3] = (s16)PS1_SLLV((u32)TILE_CORNER_BYTE(c2, 3), shift);
+        }
+        for (int k = 0; k < 4; k++) {
+            if (flags & 2) {
+                vx[k] = (s16)(x - vx[k]);
+                vz[k] = (s16)(z - vz[k]);
+            } else {
+                vx[k] = (s16)(vx[k] + x);
+                vz[k] = (s16)(vz[k] + z);
+            }
+        }
+        for (int k = 0; k < nv; k++) {
+            s32 ax = vx[k], ay = vy, az = vz[k];
+            e[k][0] = ((m[0] * ax + m[1] * ay + m[2] * az) >> 12) + m[9];
+            e[k][1] = ((m[3] * ax + m[4] * ay + m[5] * az) >> 12) + m[10];
+            e[k][2] = ((m[6] * ax + m[7] * ay + m[8] * az) >> 12) + m[11];
+            zz[k] = nm_clamp(e[k][2], 0, 0xFFFF);
+        }
+        if (tri) {
+            zz[3] = zz[2];
+            vx[3] = vx[2];
+            vz[3] = vz[2];
+        }
+        {
+            s64 cx = (s64)e[1][1] * e[2][2] - (s64)e[1][2] * e[2][1];
+            s64 cy = (s64)e[1][2] * e[2][0] - (s64)e[1][0] * e[2][2];
+            s64 cz = (s64)e[1][0] * e[2][1] - (s64)e[1][1] * e[2][0];
+            s64 det = cx * e[0][0] + cy * e[0][1] + cz * e[0][2];
+            if (det <= 0 && !TILE_FACE_TWO_SIDED(face_flags)) {
+                if (subdiv && !tri) {
+                    return 1; /* a culled one-sided quad ends the whole list */
+                }
+                goto culled;
+            }
+        }
+        if (TILE_FACE_CHAINED(face_flags) && head == 0) {
+            goto culled;
+        }
+        {
+            int out_l = 1, out_r = 1, out_t = 1, out_b = 1, behind = 1;
+            for (int k = 0; k < nv; k++) {
+                s32 ez = e[k][2];
+                if (ez <= 0) {
+                    out_l = out_r = out_t = out_b = 0;
+                    continue;
+                }
+                behind = 0;
+                {
+                    s32 px = hh * e[k][0] + ofx * ez;
+                    s32 py = hh * e[k][1] + ofy * ez;
+                    if (px >= 0) out_l = 0;
+                    if (px < 0x140 * ez) out_r = 0;
+                    if (py >= 0) out_t = 0;
+                    if (py < 0xF0 * ez) out_b = 0;
+                }
+            }
+            if (behind || out_l || out_r || out_t || out_b) {
+                goto culled;
+            }
+        }
+        colour = (face_flags & 0x3FFFFFF) | (tri ? 0x24000000u : 0x2C000000u);
+        if (TILE_FACE_CHAINED(face_flags)) {
+            slot = head;
+        } else {
+            far = zz[0] < zz[1] ? zz[1] : zz[0];
+            z0 = zz[2] < zz[3] ? zz[3] : zz[2];
+            if (z0 < far) z0 = far;
+            if ((*(u8 *)MEMMAP_PTR(SCRATCHPAD(0x78)) & 1) && y >= 0) {
+                slot = PS1_GET_SCRATCH_WORD(0x3C) + 0x1F40;
+            } else {
+                slot = PS1_A(PS1_P(u32, PS1_GET_SCRATCH_WORD(0x3C)) + (z0 >> 3));
+            }
+        }
+        colour = nm_dpcs(colour, tri ? zz[2] : zz[3]);
+        work->colour = colour;
+        if (!(flags << 24 > 0x7FFFFFFF)) {
+            if (flags << 16 > 0x7FFFFFFF) {
+                z2 = uv->first;
+                z3 = uv->last;
+                if (n >= 4) {
+                    word = *((u8 *)MEMMAP_PTR(SCRATCHPAD(0x187)) - n);
+                    goto have_cell;
+                }
+            } else {
+                z2 = 0x1F0000;
+                z3 = 0x1F1F1F00;
+            }
+            word = tile_cell;
+        have_cell:
+            word = ((word & 7) << 5) | ((word >> 3) << 13) | ((word & 7) << 21) | ((word >> 3) << 29);
+            z2 += word;
+            z3 += word;
+        } else {
+            z2 = uv->first;
+            z3 = uv->last;
+            if (subdiv) {
+                work->uv[0] = z2;
+                work->uv[1] = z3;
+            }
+        }
+        p = PS1_P(u32, PS1_GET_SCRATCH_WORD(0x70));
+        {
+            const u32 tagw = 9u << PSX_TAG_LEN_SHIFT;
+            if (TILE_FACE_CHAINED(face_flags)) {
+                u32 *hp = PS1_P(u32, slot);
+                p[0] = tagw | (hp[0] & 0xFF000000u) | (hp[0] & PSX_TAG_ADDR_MASK);
+                hp[0] = (hp[0] & 0xFF000000u) | (PS1_A(p) & PSX_TAG_ADDR_MASK);
+            } else {
+                u32 *sp = PS1_P(u32, slot);
+                p[0] = tagw | *sp;
+                *sp = PS1_A(p) & PSX_TAG_ADDR_MASK;
+                head = PS1_A(p);
+            }
+        }
+        {
+            u32 a = ((colour >> 3) & 0x1F) | (((colour >> 11) & 0x1F) << 5) | (((colour >> 19) & 0x1F) << 10);
+            p[1] = 0xF0000000u | ((u32)mtx << 22) | (((colour >> 25) & 1u) << 21) | ((tri ? 2u : 1u) << 15) | a;
+        }
+        p[2] = ((work->clut | work->fog) & 0xFFFF0000u) | (work->page >> 16);
+        p[3] = z2;
+        p[4] = (u16)vx[0] | ((u32)(u16)vz[0] << 16);
+        p[5] = (u16)vx[1] | ((u32)(u16)vz[1] << 16);
+        p[6] = (u16)vx[2] | ((u32)(u16)vz[2] << 16);
+        p[7] = (u16)vx[3] | ((u32)(u16)vz[3] << 16);
+        p[8] = (u16)vy;
+        p[9] = z3;
+        PS1_SET_SCRATCH_WORD(0x70, PS1_GET_SCRATCH_WORD(0x70) + sizeof(TilePacket));
+        goto next;
+    culled:
+        if (!TILE_FACE_CHAINED(face_flags)) {
+            head = 0;
+        }
+    next:
+        corner += TILE_FACE_WORDS;
+        uv++;
+    }
+    return 1;
+}
+
+int nds_native_tile(u8 *src, SVECTOR *pos, u32 flags) { return nds_native_tile_impl(src, pos, flags, 0); }
+int nds_native_tile_subdivided(u8 *src, SVECTOR *pos, u32 flags) { return nds_native_tile_impl(src, pos, flags, 1); }
