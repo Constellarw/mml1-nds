@@ -253,3 +253,18 @@ Screens at 300 s match the old build. NATIVE_MAP=0 builds the old path.
   start during the load); none during later dialogue. 0782f7e: XA sectors of other channels are read header-only (24 B
   instead of 2352 B) while a stream plays, cutting the SD reads of an 8-channel interleave by ~7/8 on slow flashcards.
 - Still open: the 245-265 s room (needs more than 64 texture units, late-polygon priority not done).
+
+## Part A wrap-up and part B step 1 (2026-12-16 18:00, melonDS headless, debug HUD + autopilot builds)
+
+- Texture reserve for 2D sprites (5eacb5a): long route drops 0-360 s 7790 -> 37759, busy fps 11.2 -> 10.8. Off by default (NDS_TEX_RESERVE 0).
+- CD read-ahead of the next PAK sectors on a cache miss (NDS_CD_READAHEAD): XA underruns 10 -> 10 (all at 23-25 s, the start of
+  the first stream), busy fps 10.84 -> 10.93 (noise). Off by default.
+- Skip rendering when behind (NDS_SKIP_BEHIND = 4 vblanks, on by default): when the previous game frame took more than 4 real
+  vblanks, the next ordering table is walked for VRAM transfers and environment only; GX keeps the last scene; never two in a row.
+  Same-tree A/B (build sM vs sN, 60-340 s): corridor 15.95 -> 16.33 shown fps (19.2 game frames/s), forest 14.93 -> 15.17
+  (16.2), busy ruin 245-290 s 11.0 -> 12.2 (17.6), long route drops 7790 -> 4704 (the route drifts once the game runs faster).
+  perf.txt column 10 holds the skip-adjusted game frame rate when frames were skipped.
+- Open: the same-tree baseline (sM) measures corridor 15.95 / forest 14.93 against 17.89 / 15.70 for sEC/sEF; the cause is
+  being bisected (GX HUD register reads in debug builds are the first suspect, NDS_GX_HUD=0 build sO).
+- Clips: /workspace/prints/mml1_busy_room.mp4 (30 s, enemies room, audio) and mml1_dialogue_room.mp4 (30 s, dialogue box),
+  recorded real time with audio from build sJ (debug HUD, autopilot, before the skip).
