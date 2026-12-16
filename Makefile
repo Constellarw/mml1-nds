@@ -67,7 +67,7 @@ DSL_LDFLAGS := \
 
 all: nds
 
-configure $(BUILD)/rules.mk: tools/configure_nds.py tools/nds_syms.py upstream/mml1/config/overlays.us.yaml
+configure $(BUILD)/rules.mk: tools/configure_nds.py tools/dsl_fixups.py tools/nds_syms.py upstream/mml1/config/overlays.us.yaml
 	@mkdir -p $(BUILD)
 	$(PYTHON) tools/configure_nds.py --root . --out $(BUILD)/rules.mk
 
@@ -147,6 +147,7 @@ $(BUILD)/arm9.elf: $(MAIN_OBJS) $(RT_OBJS) $(GEN_OBJS) $(GEN)/mml1_arm9.ld src/n
 $(NITROFS)/ovl/.stamp: $(SD_OVL)/st01.dsl $(SD_OVL)/st05.dsl $(SD_OVL)/support.dsl
 	@mkdir -p $(NITROFS)/ovl
 	cp $(SD_OVL)/st01.dsl $(SD_OVL)/st05.dsl $(SD_OVL)/support.dsl $(NITROFS)/ovl/
+	cp $(SD_OVL)/st01.fix $(SD_OVL)/st05.fix $(SD_OVL)/support.fix $(NITROFS)/ovl/
 	@touch $@
 
 $(TARGET_NDS): $(BUILD)/arm9.elf $(ALL_OVL_DSLS) $(NITROFS)/ovl/.stamp
@@ -210,7 +211,7 @@ nds-nitrofs:
 	@rm -rf $(BUILD)/nitrofs_full
 	@mkdir -p $(BUILD)/nitrofs_full/ovl "$(dir $(OUT))"
 	cp "$(PAK)" $(BUILD)/nitrofs_full/mml1_ds.pak
-	cp $(SD_OVL)/*.dsl $(BUILD)/nitrofs_full/ovl/
+	cp $(SD_OVL)/*.dsl $(SD_OVL)/*.fix $(BUILD)/nitrofs_full/ovl/
 ifeq ($(and $(HAVE_ARM_GCC),$(HAVE_PYTHON3)),)
 	$(BLOCKSDS_WRAP) bash -c '$(NDSTOOL) -c "$(OUT)" -9 "$(BUILD)/arm9.elf" -7 "$$BLOCKSDS/sys/arm7/main_core/arm7_minimal.elf" -d "$(BUILD)/nitrofs_full"'
 else

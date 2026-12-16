@@ -129,6 +129,43 @@ u32 nds_ovl_loaded_tag(u32 kind) {
     return (kind < MML1_OVL_WINDOW_COUNT) ? slots[kind].loaded_tag : 0u;
 }
 
+/* The libnds DSL loader stores only the symbol value for an R_ARM_ABS32 relocation against a main-binary symbol and
+ * loses the addend kept in place (tools/dsl_fixups.py), so "table + 0x3C" in an overlay reads as "table". The build
+ * writes those relocations to <id>.fix next to the .dsl; add the addends back right after dlopen(). */
+static int apply_ovl_fixups(const char *id, const Mml1OvlDesc *desc) {
+    char path[64];
+    FILE *f;
+    u32 hdr[3], ent[2], i;
+    u8 *base;
+
+    snprintf(path, sizeof(path), "fat:/mml1/ovl/%s.fix", id);
+    f = fopen(path, "rb");
+    if (f == NULL) {
+        snprintf(path, sizeof(path), "nitro:/ovl/%s.fix", id);
+        f = fopen(path, "rb");
+    }
+    if (f == NULL) {
+        snprintf(last_err, sizeof(last_err), "missing %s.fix next to %s.dsl", id, id);
+        return -1;
+    }
+    if (fread(hdr, 4, 3, f) != 3 || hdr[0] != 0x3158464Du /* "MFX1" */) {
+        fclose(f);
+        snprintf(last_err, sizeof(last_err), "bad %s.fix", id);
+        return -1;
+    }
+    base = (u8 *)desc - hdr[1];
+    for (i = 0; i < hdr[2]; i++) {
+        if (fread(ent, 4, 2, f) != 2) {
+            fclose(f);
+            snprintf(last_err, sizeof(last_err), "short %s.fix", id);
+            return -1;
+        }
+        *(u32 *)(base + ent[0]) += ent[1];
+    }
+    fclose(f);
+    return 0;
+}
+
 static int load_manifest_idx(u32 idx, u32 tag_word) {
     const Mml1OvlManifestEntry *e = &g_mml1_ovl_manifest[idx];
     char path[64];
@@ -158,6 +195,11 @@ static int load_manifest_idx(u32 idx, u32 tag_word) {
     if (desc == NULL || desc->table == NULL) {
         dlclose(h);
         snprintf(last_err, sizeof(last_err), "dlsym mml1_ovl_desc missing in %s.dsl", e->id);
+        return -1;
+    }
+
+    if (apply_ovl_fixups(e->id, desc) != 0) {
+        dlclose(h);
         return -1;
     }
 

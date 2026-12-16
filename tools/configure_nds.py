@@ -105,6 +105,7 @@ def main(argv=None):
         lines.append(f"$(SD_OVL)/{oid}.dsl: $(BUILD)/ovl_elf/{oid}.elf $(BUILD)/arm9.elf")
         lines.append("\t@mkdir -p $(dir $@)")
         lines.append("\t$(DSLTOOL) -i $< -o $@ -m $(BUILD)/arm9.elf")
+        lines.append("\t$(PYTHON) tools/dsl_fixups.py $< $(basename $@).fix")
         lines.append("")
 
     out_path = Path(args.out)
