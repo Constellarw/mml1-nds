@@ -69,3 +69,4 @@ Memory regression found 02:25: with inline PS1 pointers (+57 KB code) and a 16 K
 first ruin ("pc_coro_new: out of memory for 12288-byte stack", heap 13K). The inline pointers are now off by default
 (INLINE_PS1PTR=0; they gave only +0.3 fps) and the GX queue is 8 KB (it stalls as before when full). Net cost vs 2733f21: +8 KB.
 Long run sav5 on 6c827d9 (02:55): 18 min, no hang; free heap 100K in the ruin corridors, 67K at the boss area.
+sav5 at 03:14: 31.6 min (rv 113813), no hang; past the ruin exit and the flight (st02) into Cardon Forest (st03); free heap 67K flight, 135K inside the Flutter, 71K in the forest.
