@@ -85,8 +85,9 @@ ARM_HOT_OBJS := $(BUILD)/obj/src/nds/gte_nds.o $(BUILD)/obj/src/nds/gpu_nds.o $(
 	$(BUILD)/obj/upstream/mml1/src/pc/psyq/libgpu.o $(BUILD)/obj/src/nds/ps1ram_nds.o \
 	$(BUILD)/obj/upstream/mml1/src/main/game_800203A8.o
 $(ARM_HOT_OBJS): NDS_MODE_CFLAGS := -marm
+INLINE_PS1PTR ?= 1
 # game sources: small fixed-size memcpy as word copies (src/nds/include/nds_game_prelude.h)
-$(MAIN_OBJS) $(ALL_OVL_OBJS): NDS_EXTRA_CFLAGS := -include src/nds/include/nds_game_prelude.h
+$(MAIN_OBJS) $(ALL_OVL_OBJS): NDS_EXTRA_CFLAGS := -include src/nds/include/nds_game_prelude.h $(if $(filter 1,$(INLINE_PS1PTR)),-DNDS_INLINE_PS1PTR)
 $(MAIN_OBJS) $(ALL_OVL_OBJS): src/nds/include/nds_game_prelude.h
 
 # libsnd HLE: the upstream sources with DS-sized tables (tools/patch_snd_nds.py)

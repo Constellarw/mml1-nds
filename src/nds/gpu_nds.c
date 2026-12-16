@@ -19,6 +19,142 @@
 #define glPolyFmt(f) ((void)(f))
 #endif
 
+#ifndef NDS_GX_DRYRUN
+/* GX command path. After the frame's SWAP_BUFFERS the geometry engine halts until the next vblank, so a CPU writing
+ * the next frame's commands would stall on the full FIFO for up to a whole vblank. While that swap is pending
+ * (GXSTAT bit 27) commands go to a RAM queue instead, drained into GXFIFO (one command id per header word) as soon
+ * as the engine runs again. POLYGON_ATTR only latches at BEGIN_VTXS, so consecutive polygons with the same format and
+ * primitive share one BEGIN (the DS needs no END); COLOR / TEXIMAGE_PARAM / PLTT_BASE are written only on change. */
+#define GXQ_WORDS 4096u
+static u32 s_gxq[GXQ_WORDS];
+static u32 s_gxq_n;
+static int s_gxq_on;
+static u32 s_gx_fmt_pending, s_gx_fmt_cur = 0xFFFFFFFFu, s_gx_color_cur = 0xFFFFFFFFu;
+static u32 s_gx_tex_cur = 0xFFFFFFFFu, s_gx_pal_cur = 0xFFFFFFFFu;
+static int s_gx_prim_cur = -1;
+u32 g_gxq_peak, g_gxq_overflows;
+
+static void gxq_drain(void) {
+    u32 i, n = s_gxq_n;
+    if (n > g_gxq_peak) g_gxq_peak = n;
+    for (i = 0; i < n; i++) {
+        GFX_FIFO = s_gxq[i];
+    }
+    s_gxq_n = 0;
+    s_gxq_on = 0;
+}
+
+static inline int gxq_queueing(u32 words) {
+#ifdef NDS_NO_GXQ
+    (void)words;
+    return 0;
+#endif
+    if (!s_gxq_on) return 0;
+    if (!(GFX_STATUS & (1u << 27))) {
+        gxq_drain();
+        return 0;
+    }
+    if (s_gxq_n + words > GXQ_WORDS) {
+        g_gxq_overflows++;
+        while (GFX_STATUS & (1u << 27)) {
+        }
+        gxq_drain();
+        return 0;
+    }
+    return 1;
+}
+
+static inline void gx_cmd1(u32 cmd, u32 p) {
+    if (gxq_queueing(2u)) {
+        s_gxq[s_gxq_n] = cmd;
+        s_gxq[s_gxq_n + 1u] = p;
+        s_gxq_n += 2u;
+        return;
+    }
+    *(vu32 *)(0x04000400u + (cmd << 2)) = p;
+}
+
+static inline void gx_cmd2(u32 cmd, u32 p0, u32 p1) {
+    if (gxq_queueing(3u)) {
+        s_gxq[s_gxq_n] = cmd;
+        s_gxq[s_gxq_n + 1u] = p0;
+        s_gxq[s_gxq_n + 2u] = p1;
+        s_gxq_n += 3u;
+        return;
+    }
+    *(vu32 *)(0x04000400u + (cmd << 2)) = p0;
+    *(vu32 *)(0x04000400u + (cmd << 2)) = p1;
+}
+
+/* the swap is about to be issued: nothing may stay queued behind it */
+static void gxq_finish(void) {
+    if (s_gxq_on) {
+        while (GFX_STATUS & (1u << 27)) {
+        }
+        gxq_drain();
+    }
+}
+
+void nds_gx_tex_format(u32 v) {
+    if (v != s_gx_tex_cur) {
+        s_gx_tex_cur = v;
+        gx_cmd1(0x2Au, v);
+    }
+}
+
+void nds_gx_pal_format(u32 v) {
+    if (v != s_gx_pal_cur) {
+        s_gx_pal_cur = v;
+        gx_cmd1(0x2Bu, v);
+    }
+}
+
+static inline void gx_poly_fmt(u32 f) { s_gx_fmt_pending = f; }
+static inline void gx_begin(int prim) {
+    if (s_gx_fmt_pending != s_gx_fmt_cur) {
+        gx_cmd1(0x29u, s_gx_fmt_pending);
+        s_gx_fmt_cur = s_gx_fmt_pending;
+        s_gx_prim_cur = -1;
+    }
+    if (prim != s_gx_prim_cur) {
+        gx_cmd1(0x40u, (u32)prim);
+        s_gx_prim_cur = prim;
+    }
+}
+static inline void gx_color(u32 r, u32 g, u32 b) {
+    u32 c = (r >> 3) | ((g >> 3) << 5) | ((b >> 3) << 10);
+    if (c != s_gx_color_cur) {
+        gx_cmd1(0x20u, c);
+        s_gx_color_cur = c;
+    }
+}
+static inline void gx_cache_reset(void) {
+    s_gx_fmt_cur = 0xFFFFFFFFu;
+    s_gx_color_cur = 0xFFFFFFFFu;
+    s_gx_tex_cur = 0xFFFFFFFFu;
+    s_gx_pal_cur = 0xFFFFFFFFu;
+    s_gx_prim_cur = -1;
+}
+#undef glBegin
+#undef glEnd
+#undef glColor3b
+#undef glPolyFmt
+#undef glTexCoord2t16
+#undef glVertex3v16
+#define glBegin(m) gx_begin(m)
+#define glEnd() ((void)0)
+#define glColor3b(r, g, b) gx_color((r), (g), (b))
+#define glPolyFmt(f) gx_poly_fmt(f)
+#define glTexCoord2t16(u, v) gx_cmd1(0x22u, ((u32)(u16)(u)) | ((u32)(u16)(v) << 16))
+#define glVertex3v16(x, y, z) gx_cmd2(0x23u, ((u32)(u16)(x)) | ((u32)(u16)(y) << 16), (u32)(u16)(z))
+#else
+static inline void gx_cache_reset(void) {}
+static inline void gxq_finish(void) {}
+static int s_gxq_on;
+void nds_gx_tex_format(u32 v) { GFX_TEX_FORMAT = v; }
+void nds_gx_pal_format(u32 v) { GFX_PAL_FORMAT = v; }
+#endif
+
 /* Hardware GX renderer + PS1 GP0/GP1 decoder for Nintendo DS (4 MB RAM):
  *   - Main display: MODE_0_3D (256x192 scaled from PS1 320x240 / 256x240)
  *   - Sub display:  MODE_0_2D on VRAM_H (leaves VRAM_A..D 100% free for 3D textures)
@@ -451,7 +587,7 @@ static void submit_line_seg(s16 x0, s16 y0, u32 c0, s16 x1, s16 y1, u32 c1, int 
         return;
     }
     z = next_poly_z();
-    GFX_TEX_FORMAT = 0;
+    nds_gx_tex_format(0);
     glPolyFmt((is_semi ? POLY_ALPHA(16) : POLY_ALPHA(31)) | POLY_CULL_NONE | POLY_ID(3) | POLY_DEPTH_TEST_LESS);
     glBegin(GL_TRIANGLES);
     glColor3b(mod_color((u8)c0, 0, 0), mod_color((u8)(c0 >> 8), 0, 0), mod_color((u8)(c0 >> 16), 0, 0));
@@ -538,12 +674,23 @@ void nds_gpu_begin_frame(void) {
     s_nds_stats.rects_count = 0;
     s_nds_stats.lines_count = 0;
 
-    glResetMatrixStack();
-    glMatrixMode(GL_PROJECTION);
-    glLoadIdentity();
-    glOrthof32(0, (int)s_fb_w << 4, (int)s_fb_h << 4, 0, 0, 4 << 12);
-    glMatrixMode(GL_MODELVIEW);
-    glLoadIdentity();
+    gx_cache_reset();
+    {
+        /* the matrices survive the swap: set them only when the framebuffer size changes (writing them right after
+         * a swap would stall until the next vblank) */
+        static u32 mtx_key = 0xFFFFFFFFu;
+        u32 key = ((u32)s_fb_w << 16) | s_fb_h;
+        if (key != mtx_key) {
+            mtx_key = key;
+            gxq_finish();
+            glResetMatrixStack();
+            glMatrixMode(GL_PROJECTION);
+            glLoadIdentity();
+            glOrthof32(0, (int)s_fb_w << 4, (int)s_fb_h << 4, 0, 0, 4 << 12);
+            glMatrixMode(GL_MODELVIEW);
+            glLoadIdentity();
+        }
+    }
     s_in_frame = 1;
     s_frame_dirty = 0;
 }
@@ -556,7 +703,9 @@ void nds_gpu_end_frame(void) {
     memset(g_dbg_semi, 0, sizeof(g_dbg_semi));
     ntex_before_flush();
     glClearColor((uint8_t)(s_clear_r >> 3), (uint8_t)(s_clear_g >> 3), (uint8_t)(s_clear_b >> 3), 31);
+    gxq_finish();
     glFlush(0);
+    s_gxq_on = 1;
     ntex_after_flush();
     s_nds_stats.frame_count++;
     s_in_frame = 0;
@@ -645,7 +794,7 @@ int gpu_soft_read_vram(u32 x, u32 y, u32 w, u32 h, u16 *out) {
     return 0;
 }
 
-u32 gpu_soft_gp0(const u32 *words, u32 count) {
+ITCM_CODE u32 gpu_soft_gp0(const u32 *words, u32 count) {
     u32 i = 0;
     u32 cmds = 0;
 
@@ -1099,7 +1248,7 @@ u32 *__wrap_ClearOTagR(u32 *ot, s32 n) {
 /* gpu_walk_ot (linked in with -Wl,--wrap=gpu_walk_ot): gpu_classic.c's walk without its per-link division and with the
  * DS sink called directly; any link or length it would reject goes back to the checked walk, which reports it. */
 u32 __real_gpu_walk_ot(const u32 *ot);
-u32 __wrap_gpu_walk_ot(const u32 *ot) {
+ITCM_CODE u32 __wrap_gpu_walk_ot(const u32 *ot) {
     extern u8 g_arena[], g_arena_end[];
     const u32 size = (u32)(g_arena_end - g_arena) & ~3u;
     uintptr_t off = (uintptr_t)ot - (uintptr_t)g_arena;

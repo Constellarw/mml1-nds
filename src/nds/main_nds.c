@@ -131,6 +131,25 @@ static void on_game_vblank(u32 vblank) {
                 }
                 w_rt = rt; w_mv = nds_gte_ops[0x12]; w_nc = nds_gte_ops[0x06]; w_xf = nds_gte_xfers; w_cm = cm;
             }
+#if defined(MML1_DEBUG_HUD) && defined(MML1_AUTOPILOT)
+            {
+                /* perf log for headless runs: one line per window, written to fat:/mml1/perf.txt once at 340 s */
+                static u16 pl[400][4];
+                static u32 pn, pdone;
+                if (pn < 400u) {
+                    pl[pn][0] = (u16)s_fps10; pl[pn][1] = (u16)s_cpu100; pl[pn][2] = (u16)g.last_frame_polys; pl[pn][3] = (u16)(rv / 60u);
+                    pn++;
+                }
+                if (!pdone && rv >= 20400u) {
+                    FILE *pf = fopen("fat:/mml1/perf.txt", "w");
+                    pdone = 1;
+                    if (pf) {
+                        for (u32 i = 0; i < pn; i++) fprintf(pf, "%u %u %u %u\n", pl[i][3], pl[i][0], pl[i][1], pl[i][2]);
+                        fclose(pf);
+                    }
+                }
+            }
+#endif
             w_rv = rv;
             w_fr = g.frame_count;
             w_lt = s_logic_ticks;
@@ -391,8 +410,11 @@ static void nds_autopilot_init(void) {
 extern u8 g_scratch[];
 static void catch_up_clock(void) {
     if (NDS_MAP_FAR) {
-        u16 *far = (u16 *)(g_scratch + 0x76);
-        if (*far > NDS_MAP_FAR) *far = NDS_MAP_FAR;
+        /* draw distance: Map_draw_tiles copies the far depth for Map_cell_cull from these two mode tables (s16) */
+        s16 *t = (s16 *)ps1_to_host(0x80097C78u);
+        for (u32 k = 0; k < 12u; k++) {
+            if (t[k] > NDS_MAP_FAR) t[k] = NDS_MAP_FAR;
+        }
     }
     if (pc_clock_vblank_enabled()) {
         /* up to one vblank short of real time: the wait itself takes the clock over the last one, so the frame does

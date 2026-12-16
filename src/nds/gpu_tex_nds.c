@@ -1,6 +1,8 @@
 #include "gpu_tex_nds.h"
 
 #include "nds_sdk.h"
+void nds_gx_tex_format(u32 v);
+void nds_gx_pal_format(u32 v);
 #include <stdlib.h>
 #include <string.h>
 
@@ -921,8 +923,8 @@ static int bind_window(u8 tp, u8 cx, u8 cy, u16 clut, u32 tw, int *voff, int *se
     if ((t0 & 1u) && tp != 2u) tex |= (u32)GL_TEXTURE_COLOR0_TRANSPARENT;
     *voff = 0;
     *semi = tp < 2u ? (int)((t0 >> 1) & 1u) : 1;
-    GFX_TEX_FORMAT = tex;
-    if (tp != 2u) GFX_PAL_FORMAT = ((u32)s_back * PAL_HALF_BYTES + (u32)pal) >> 4;
+    nds_gx_tex_format(tex);
+    if (tp != 2u) nds_gx_pal_format(((u32)s_back * PAL_HALF_BYTES + (u32)pal) >> 4);
     s_lb_key = 0xFFFFFFFFu;
     return 1;
 }
@@ -935,7 +937,7 @@ static int bind_window(u8 tp, u8 cx, u8 cy, u16 clut, u32 tw, int *voff, int *se
 typedef struct { u32 key, gen, frame, tex, pal; s16 voff; u8 semi; } BindCache;
 static BindCache s_bc[BIND_CACHE];
 
-int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add, u32 texwin, int *voff, int *semi) {
+ITCM_CODE int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add, u32 texwin, int *voff, int *semi) {
     u8 tp = (u8)((tpage >> 7) & 3u);
     u8 cx = (u8)(tpage & 0xFu);
     u8 cy = (u8)((tpage >> 4) & 1u);
@@ -964,8 +966,8 @@ int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add, u32 texwi
     if (key == s_lb_key && s_lb_gen == s_global_gen && s_lb_frame == s_frame) {
         *voff = s_lb_voff;
         *semi = s_lb_semi;
-        GFX_TEX_FORMAT = s_lb_tex;
-        if (tp != 2u) GFX_PAL_FORMAT = s_lb_pal;
+        nds_gx_tex_format(s_lb_tex);
+        if (tp != 2u) nds_gx_pal_format(s_lb_pal);
         return 1;
     }
     {
@@ -976,8 +978,8 @@ int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add, u32 texwi
             s_lb_voff = *voff = bc->voff;
             s_lb_semi = *semi = bc->semi;
             s_lb_tex = bc->tex;
-            GFX_TEX_FORMAT = bc->tex;
-            if (tp != 2u) { s_lb_pal = bc->pal; GFX_PAL_FORMAT = bc->pal; }
+            nds_gx_tex_format(bc->tex);
+            if (tp != 2u) { s_lb_pal = bc->pal; nds_gx_pal_format(bc->pal); }
             return 1;
         }
     }
@@ -1014,11 +1016,11 @@ int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add, u32 texwi
     }
     *semi = tp == 3u ? 2 : tp < 2u ? (int)((t0 >> 1) & 1u) : 1;
     s_lb_semi = *semi;
-    GFX_TEX_FORMAT = tex;
+    nds_gx_tex_format(tex);
     s_lb_tex = tex;
     if (tp != 2u) {
         s_lb_pal = ((u32)s_back * PAL_HALF_BYTES + (u32)pal) >> 4;
-        GFX_PAL_FORMAT = s_lb_pal;
+        nds_gx_pal_format(s_lb_pal);
     }
     s_lb_key = key;
     s_lb_gen = s_global_gen;
@@ -1032,7 +1034,7 @@ int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add, u32 texwi
 }
 
 void ntex_unbind(void) {
-    GFX_TEX_FORMAT = 0;
+    nds_gx_tex_format(0);
 }
 
 void ntex_before_flush(void) {

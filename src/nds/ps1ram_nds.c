@@ -49,7 +49,7 @@ void ps1_fatal(const char *fmt, ...) {
     }
 }
 
-void *ps1_to_host(u32 addr) {
+ITCM_CODE void *ps1_to_host(u32 addr) {
     if (addr == 0) {
         return NULL;
     }
