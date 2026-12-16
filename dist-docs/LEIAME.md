@@ -57,8 +57,9 @@ pasta do `mml1_ds.pak`/`MML.bin`.
 | Y | Quadrado | atirar (buster) |
 | A | Círculo | arma especial / cancelar |
 | X | Triângulo | ação / falar / menus |
-| L / R | L1 / R1 | girar a câmera / mira (lock-on) |
-| Tocar metade esquerda / direita da tela de toque | L2 / R2 | |
+| L / R | L1 / R1 | girar para os lados |
+| Tocar a metade direita da tela de toque (segurar) | R2 | travar a mira (lock-on: anda de lado em vez de girar) |
+| Tocar a metade esquerda da tela de toque | L2 | |
 | START | START | menu / pausar |
 | SELECT | SELECT | |
 | SELECT + B | | mostra/oculta estatísticas (FPS, memória) na tela inferior |
@@ -76,3 +77,5 @@ O jogo salva no memory card virtual **`/mml1/slot1.mcd`** no cartão (formato de
 * Transparências (fogo, explosões, efeitos) são aproximadas: o hardware do DS não faz a mistura de
   cores aditiva do PS1.
 * Em cenas muito carregadas, algum polígono pode faltar por um quadro.
+* Som: o eco/reverberação do PS1 não é emulado, então trechos calmos das músicas ficam em silêncio
+  total entre as notas.

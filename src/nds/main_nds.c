@@ -389,13 +389,12 @@ static void nds_autopilot_init(void) {
 #define NDS_MAP_FAR 0
 #endif
 extern u8 g_scratch[];
-s32 __real_VSync(s32 mode);
-s32 __wrap_VSync(s32 mode) {
+static void catch_up_clock(void) {
     if (NDS_MAP_FAR) {
         u16 *far = (u16 *)(g_scratch + 0x76);
         if (*far > NDS_MAP_FAR) *far = NDS_MAP_FAR;
     }
-    if (mode != 1 && pc_clock_vblank_enabled()) {
+    if (pc_clock_vblank_enabled()) {
         /* up to one vblank short of real time: the wait itself takes the clock over the last one, so the frame does
          * not then sit idle until the next real vblank */
         s32 debt = (s32)(real_vblanks() - s_virt_vb) - 1;
@@ -404,7 +403,19 @@ s32 __wrap_VSync(s32 mode) {
             pc_clock_advance((u32)debt * PC_CLOCK_VBLANK_TICKS);
         }
     }
+}
+s32 __real_VSync(s32 mode);
+s32 __wrap_VSync(s32 mode) {
+    if (mode != 1) catch_up_clock();
     return __real_VSync(mode);
+}
+/* the main loop's frame wait (game.c: spins on Frame_vsync_count through PC_HOOK(idle)) */
+void __real_pc_hook_idle(int waiting);
+void __wrap_pc_hook_idle(int waiting) {
+    static int s_was_waiting;
+    if (waiting && !s_was_waiting) catch_up_clock();   /* once per wait */
+    s_was_waiting = waiting;
+    __real_pc_hook_idle(waiting);
 }
 
 static int try_boot_game(char *err, size_t err_size) {

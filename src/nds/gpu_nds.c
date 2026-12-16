@@ -1072,3 +1072,58 @@ void nds_gpu_draw_test_scene(u32 frame_idx) {
 
     DrawOTag(&ot[15]);
 }
+
+/* ClearOTagR (linked in with -Wl,--wrap=ClearOTagR): the same reverse chain as libgpu.c's, written as plain words.
+ * libgpu.c builds every link with setaddr/setlen (a read-modify-write each), which was ~2% of a 3D frame for the game's
+ * 4096-entry table. Same CPU-time charge, same words: ot[0] the terminator, ot[i] -> ot[i - 1], all with length 0. */
+void pc_cpu_time_charge(u32 decicycles);
+u32 *__real_ClearOTagR(u32 *ot, s32 n);
+u32 *__wrap_ClearOTagR(u32 *ot, s32 n) {
+    extern u8 g_arena[];
+    uintptr_t off = (uintptr_t)ot - (uintptr_t)g_arena;
+    u32 link;
+    s32 i;
+    if (n < 2 || (off & 3u) != 0u || (uintptr_t)ot < (uintptr_t)g_arena || off >= 0x01000000u) {
+        return __real_ClearOTagR(ot, n);   /* the checked path (and its fatal messages) */
+    }
+    pc_cpu_time_charge(2380u + (u32)n * 10u);
+    ot[0] = 0x00FFFFFFu;
+    link = (u32)off;
+    for (i = 1; i < n; i++) {
+        ot[i] = link;
+        link += 4u;
+    }
+    return ot;
+}
+
+/* gpu_walk_ot (linked in with -Wl,--wrap=gpu_walk_ot): gpu_classic.c's walk without its per-link division and with the
+ * DS sink called directly; any link or length it would reject goes back to the checked walk, which reports it. */
+u32 __real_gpu_walk_ot(const u32 *ot);
+u32 __wrap_gpu_walk_ot(const u32 *ot) {
+    extern u8 g_arena[], g_arena_end[];
+    const u32 size = (u32)(g_arena_end - g_arena) & ~3u;
+    uintptr_t off = (uintptr_t)ot - (uintptr_t)g_arena;
+    u32 delivered = 0, steps = 0;
+    if ((uintptr_t)ot < (uintptr_t)g_arena || off >= size || (off & 3u) != 0u || s_tap != NULL) {
+        return __real_gpu_walk_ot(ot);
+    }
+    for (;;) {
+        u32 tag = *(const u32 *)(g_arena + off);
+        u32 len = tag >> 24;
+        u32 next = tag & 0xFFFFFFu;
+        if (len != 0u) {
+            if (off + 4u + 4u * len > size) {
+                return __real_gpu_walk_ot(ot);
+            }
+            (void)gpu_soft_gp0((const u32 *)(g_arena + off) + 1, len);
+            delivered++;
+        }
+        if (next == 0xFFFFFFu) {
+            return delivered;
+        }
+        if (next >= size || (next & 3u) != 0u || ++steps > (size >> 2)) {
+            return __real_gpu_walk_ot(ot);
+        }
+        off = next;
+    }
+}
