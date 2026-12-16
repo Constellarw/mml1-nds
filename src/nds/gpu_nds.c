@@ -1230,7 +1230,7 @@ int gpu_soft_read_vram(u32 x, u32 y, u32 w, u32 h, u16 *out) {
  * functions keep their addresses when this big one changes size. The corridor rate in melonDS swings by 2 fps with the
  * ITCM offset of the hot functions (a dead 32 byte function in front cost it), so edits here must not move them. */
 #ifndef NDS_GP0_LAST
-#define NDS_GP0_LAST 1
+#define NDS_GP0_LAST 0
 #endif
 #if NDS_GP0_LAST
 __attribute__((section(".zitcm_last")))

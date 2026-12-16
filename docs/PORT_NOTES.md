@@ -308,3 +308,15 @@ Screens at 300 s match the old build. NATIVE_MAP=0 builds the old path.
 - Next: find the ITCM offset sensitivity (pad the gated-AA build to the sizes that measured fast: shift mod 32 = 8?), or align
   the hot ITCM functions (gpu_soft_gp0, __wrap_gpu_walk_ot, ntex_bind, the GTE ops) explicitly, then check on hardware: melonDS
   timing of ITCM fetches may not match the DS.
+
+## ITCM layout sweep (2026-12-16 20:52, corridor 60-340 s, skip off)
+
+- gpu_soft_gp0 and the AA pass moved to a last-in-ITCM section (.zitcm_last, linker hook in the Makefile awk; NDS_GP0_LAST, now
+  default 0): the other ITCM functions then keep their addresses when gp0 changes size. Result: AA off 15.82 (slow), AA on 15.79.
+  So the old fast state (17.78) needs gp0 at the ITCM start, and gate-on gp0 (+188 bytes) loses it.
+- ITCM pad sweep with the gate ON (pad 8-28 bytes in front, gp0 first or last): 15.79-16.25, never 17.8. Fast states seen: AA off
+  without pad (17.78), AA off with an 8-byte pad (17.95), AA off with a busy-wait before the flush (19.2-19.3).
+- GX stall counters (drain, FIFO wait, glFlush) stay under 1% of the time in both states: the 13% CPU difference is not a
+  GX stall. Adding the counters alone flipped the AA-off build to the slow state (16.03). The corridor rate is chaotic in
+  this emulator (any code change flips it between about 15.9 and 17.8); no layout rule found, so no robust fix.
+- Decision pending: gated AA stays on (dialogue strokes kept); the real DS needs a measurement before spending more time here.
