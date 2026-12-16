@@ -185,3 +185,31 @@ Screens at 300 s match the old build. NATIVE_MAP=0 builds the old path.
 - Verification on the release build (no HUD, no autopilot): 3 forest walks, 60 fps grabs, 2500 unique frames, 1 frame
   with a missing HUD piece; the 30 s clip /workspace/prints/mml1_hud_fix.mp4 has the HUD in every frame.
 - Release zip rebuilt from this commit (build/rM).
+
+## Silent footsteps and other SFX (sound RAM budget eviction)
+- Symptom: Mega Man walks silently (footstep SFX command 0x91, voice 23, SPU address 0x9EA0), and in the ruin corridor
+  the repeated SFX command 0x84 (SPU 0x18380) is silent too. Buster/jump/landing at 0x8D60/0x16280 only played
+  until the first stage load.
+- Cause: not the sound driver (commands reach Sound_frame_step and key on), but the DS sound RAM page budget
+  (DS_SPU_BUDGET 224 KiB of the 512 KiB SPU RAM, lazily allocated 2 KiB pages). The banks the game loads at boot
+  (common/player SFX VAB first, then stage and music banks, ~480 KiB written in all) overflow the budget about 3.7 s
+  after start. page_steal() then recycled the page *written* longest ago, i.e. exactly the first-loaded common SFX
+  bank (victims 0x002, 0x003, ... in write order), zeroing it. Every later key-on of those samples decoded zeros:
+  silent. 100% of the footstep key-ons had no page (300 of 300 in the forest, 100 of 100 for 0x18380 in the corridor);
+  the music samples (high addresses, loaded last) all kept their pages. Any SFX in an early bank is affected, not only
+  footsteps; later stage loads steal more.
+- Fix (spu_nds.c): evicted pages are written to a swap file (fat:/mml1/spu.swp, append-only slots, unbuffered
+  FILE, the file is recreated at start) and read back on demand. Eviction is least-recently-used (write, key-on
+  prefetch and fault-in refresh a page's stamp) and skips pages a keyed voice pins. voice_prefetch() runs in
+  pc_spu_key_on (main thread, never the 200 Hz tick IRQ): it faults in the voice's sample (pages from the start
+  address up to the first Loop End block, max 12 pages) and the repeat page, and pins them while the voice is keyed.
+  Writes to a swapped page fault it in (or drop the swap copy when the whole page is replaced). Without a writable
+  SD, behaviour is the old stealing. DSi mode (512 KiB, no eviction) is unchanged. No extra heap beyond one FILE.
+- Result (debug key-on log, 345 s autopilot runs): every key-on now has its sample resident (corridor 3000/3000,
+  forest 357/357, before 107 and 354 without data); swap traffic 518/497 page writes (boot, one-off) and 200/83
+  page reads in 345 s. fps 60-340 s: corridor 17.6 (was 17.4), forest 15.8 (same scene route, +-0.3 noise).
+- Levels: the mix follows the PS1 SPU model (voice vol x ADSR env x main vol >> 15, same as the PC port): footstep voice
+  volume 0x410 (6% of full scale), music 0x2xx-0x7xx, so the port output peaks ~-16 dBFS in melonDS. hw_levels now
+  rounds instead of truncating the 7-bit channel volume (low-level voices were up to 12% too quiet).
+- Debug aid: MML1_DEBUG_HUD builds log every key-on (tick, voice, address, pitch, vol, page present) and eviction to
+  fat:/mml1/kon.txt at 340 s with MML1_AUTOPILOT.
