@@ -290,7 +290,7 @@ Screens at 300 s match the old build. NATIVE_MAP=0 builds the old path.
   In the corridor the gated pass is never called (debug counter 0 over the run), yet the corridor stays at 15.8-15.9 (AA off
   in the old tree: 18.02). Moving the pass to ITCM put submit_polygon back at its old address: still 15.80. So the corridor
   gap is not the pass itself; the earlier "early return = 18.02" build let the compiler drop the code, which made the binary
-  identical to the AA-off one. Open: find what in the newer tree (or which layout) costs it (current tree with AA off: build tH).
+  identical to the AA-off one. Current tree with AA off (build tH): 17.78. So the gated code costs 2 fps even when it never runs and sits in ITCM; suspect data layout (the new initialised s_dlg_frame shifts .data/.bss for the D-cache) or the gate in the ITCM rect path. Next: fold the flag into existing state, or test AA off vs on with a data pad.
 - XA: underruns came from the virtual clock falling behind real time while the game loads after the title without a frame
   wait (lag 35 -> 85 vblanks in 2 s; the clock moves by the PS1 cost of the work only). While CD audio streams, the vblank
   observer now moves the clock on to real time (at most 10 vblanks at a time, not nested). Long route underruns 10 -> 0;
