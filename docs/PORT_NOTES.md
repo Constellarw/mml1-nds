@@ -138,3 +138,5 @@ Screens at 300 s match the old build. NATIVE_MAP=0 builds the old path.
   point words carry the native header, vertex table and index word (kind 3, bit 18).
   Corridor 15.81 -> 17.25 fps / 3.47 vb/f; forest 13.36 -> 14.16 / 4.11. GTE vertex count per
   frame in the corridor 1327 -> 214. Mega Man, Roll and Data render as before.
+- PS1 pointer translation inlined in game_800203A8.c only (INLINE_PS1PTR_HOT=1, +5.7 KB code;
+  inlining it everywhere was +49 KB for one more fps): corridor 17.86 / 3.35, forest 15.36 / 3.84.

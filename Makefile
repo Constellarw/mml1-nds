@@ -95,6 +95,11 @@ NATIVE_MAP ?= 1
 # game sources: small fixed-size memcpy as word copies (src/nds/include/nds_game_prelude.h)
 $(MAIN_OBJS) $(ALL_OVL_OBJS): NDS_EXTRA_CFLAGS := -include src/nds/include/nds_game_prelude.h $(if $(filter 1,$(INLINE_PS1PTR)),-DNDS_INLINE_PS1PTR) $(if $(filter 1,$(NATIVE_MAP)),-DNDS_NATIVE_MAP)
 $(MAIN_OBJS) $(ALL_OVL_OBJS): src/nds/include/nds_game_prelude.h
+# the hottest game file only: PS1 pointer translation inline (+code, but far fewer calls)
+INLINE_PS1PTR_HOT ?= 1
+ifeq ($(INLINE_PS1PTR_HOT),1)
+$(BUILD)/obj/upstream/mml1/src/main/game_800203A8.o: NDS_EXTRA_CFLAGS += -DNDS_INLINE_PS1PTR
+endif
 
 
 # Native DS draw paths hooked into upstream game files: the submodule stays untouched; a patched copy is compiled.
