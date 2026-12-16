@@ -23,6 +23,9 @@
 #define PAK_ENTRY_SIZE 20u
 #define PAK_FLAG_RAW   1u
 #define SECTOR_CACHE   4u
+#ifndef NDS_CD_READAHEAD
+#define NDS_CD_READAHEAD 1
+#endif
 
 typedef struct {
     u32 lba_start;
@@ -496,6 +499,32 @@ int pc_cd_image_read(PcCdImage *image, s32 lba, u8 *out, char *err, size_t err_s
                     set_err(err, err_size, "PAK form1 read error at LBA %d", (int)lba);
                     return -1;
                 }
+#if NDS_CD_READAHEAD
+                {
+                    /* read ahead: the next sectors of the range come from the same file position, so the other cache
+                     * slots take them with sequential reads (no seek per sector; the drive model reads sequentially) */
+                    u32 k, n;
+                    for (n = 1; n < SECTOR_CACHE && (u32)lba + n < r->lba_start + r->lba_count; n++) {
+                        SectorSlot *ra = NULL;
+                        u32 ra_age = 0xFFFFFFFFu;
+                        for (k = 0; k < SECTOR_CACHE; k++) {
+                            SectorSlot *c = &image->cache[k];
+                            if (c == slot) continue;
+                            if (!c->valid) { ra = c; break; }
+                            if (c->age < ra_age) { ra_age = c->age; ra = c; }
+                        }
+                        if (ra == NULL) break;
+                        fill_mode2_form1_frame(lba + (s32)n, ra->data);
+                        if (fread(ra->data + PC_CD_OFF_DATA, 1, 2048u, image->fp) != 2048u) {
+                            ra->valid = 0;
+                            break;
+                        }
+                        ra->lba = lba + (s32)n;
+                        ra->age = ++image->cache_clock;
+                        ra->valid = 1;
+                    }
+                }
+#endif
             }
         }
     }
