@@ -1583,6 +1583,50 @@ u32 *__wrap_ClearOTagR(u32 *ot, s32 n) {
 /* gpu_walk_ot (linked in with -Wl,--wrap=gpu_walk_ot): gpu_classic.c's walk without its per-link division and with the
  * DS sink called directly; any link or length it would reject goes back to the checked walk, which reports it. */
 u32 __real_gpu_walk_ot(const u32 *ot);
+/* Skip rendering when behind (NDS_SKIP_BEHIND = vblanks): when the previous game frame took longer than that many real
+ * vblanks, this frame's ordering table is walked for its VRAM transfers and environment only (no polygon reaches GX, no
+ * texture is bound or uploaded). Nothing gets flushed, and GX keeps showing the last scene. Never two frames in a row. */
+#ifndef NDS_SKIP_BEHIND
+#define NDS_SKIP_BEHIND 0
+#endif
+u32 g_skipped_frames;
+#if NDS_SKIP_BEHIND
+u32 nds_real_vblanks(void);
+static __attribute__((noinline)) u32 walk_skip(const u32 *ot, u32 size) {
+    extern u8 g_arena[];
+    uintptr_t off = (uintptr_t)ot - (uintptr_t)g_arena;
+    u32 delivered = 0, steps = 0;
+    for (;;) {
+        u32 tag = *(const u32 *)(g_arena + off);
+        u32 len = tag >> 24;
+        u32 next = tag & 0xFFFFFFu;
+        if (len != 0u) {
+            if (off + 4u + 4u * len > size) break;
+            const u32 *pw = (const u32 *)(g_arena + off) + 1;
+            u32 cmd = pw[0] >> 24;
+            if (!((len == 9u || len == 7u) && (cmd >> 4) == 0xFu) && !(cmd >= 0x20u && cmd < 0x80u) && cmd != 0x02u) {
+                (void)gpu_soft_gp0(pw, len);
+            }
+            delivered++;
+        }
+        if (next == 0xFFFFFFu || next >= size || (next & 3u) != 0u || ++steps > (size >> 2)) break;
+        off = next;
+    }
+    return delivered;
+}
+static __attribute__((noinline)) int skip_this_walk(void) {
+    static u32 s_prev_vb;
+    static int s_skipped_prev;
+    u32 vb = nds_real_vblanks();
+    u32 dt = vb - s_prev_vb;
+    int skip = 0;
+    s_prev_vb = vb;
+    if (s_walks_this_flip == 1u && !s_skipped_prev && dt > (u32)NDS_SKIP_BEHIND && dt < 60u) skip = 1;
+    s_skipped_prev = skip;
+    if (skip) g_skipped_frames++;
+    return skip;
+}
+#endif
 ITCM_CODE u32 __wrap_gpu_walk_ot(const u32 *ot) {
     extern u8 g_arena[], g_arena_end[];
     const u32 size = (u32)(g_arena_end - g_arena) & ~3u;
@@ -1595,6 +1639,9 @@ ITCM_CODE u32 __wrap_gpu_walk_ot(const u32 *ot) {
         nds_gpu_walk_done();
         return d;
     }
+#if NDS_SKIP_BEHIND
+    if (skip_this_walk()) return walk_skip(ot, size);
+#endif
     for (;;) {
         u32 tag = *(const u32 *)(g_arena + off);
         u32 len = tag >> 24;

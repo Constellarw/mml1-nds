@@ -46,6 +46,7 @@ static u32 real_vblanks(void) {
     s_last_ticks = t;
     return (u32)(s_tick_acc / NDS_TICKS_PER_VBLANK);
 }
+u32 nds_real_vblanks(void) { return real_vblanks(); }
 
 static u32 s_logic_ticks;
 #ifdef MML1_AUTOPILOT
@@ -140,7 +141,7 @@ static void on_game_vblank(u32 vblank) {
                 static u32 pn, pdone;
                 if (pn < 400u) {
                     pl[pn][0] = (u16)s_fps10; pl[pn][1] = (u16)s_cpu100; pl[pn][2] = (u16)g.last_frame_polys; pl[pn][3] = (u16)(rv / 60u);
-                    { extern u32 g_acc_p4max,g_acc_p8max,g_acc_p4o,g_acc_p8o; pl[pn][4]=(u16)g_acc_p4max; pl[pn][5]=(u16)g_acc_p8max; pl[pn][6]=(u16)g_acc_p4o; pl[pn][7]=(u16)g_acc_p8o; { extern u32 g_acc_to,g_acc_smax; pl[pn][8]=(u16)g_acc_to; pl[pn][9]=(u16)g_acc_smax; g_acc_to=g_acc_smax=0; } pl[pn][10]=(u16)(g_acc_drop > 65535u ? 65535u : g_acc_drop); g_acc_drop=0; { static u32 xs0; pl[pn][11]=(u16)(g_xa_starves - xs0); xs0 = g_xa_starves; } g_acc_p4max=g_acc_p8max=g_acc_p4o=g_acc_p8o=0; }
+                    { extern u32 g_acc_p4max,g_acc_p8max,g_acc_p4o,g_acc_p8o; pl[pn][4]=(u16)g_acc_p4max; pl[pn][5]=(u16)g_acc_p8max; pl[pn][6]=(u16)g_acc_p4o; pl[pn][7]=(u16)g_acc_p8o; { extern u32 g_acc_to,g_acc_smax; pl[pn][8]=(u16)g_acc_to; pl[pn][9]=(u16)g_acc_smax; g_acc_to=g_acc_smax=0; } { extern u32 g_skipped_frames; static u32 sk0; if (g_skipped_frames != sk0) pl[pn][9] = (u16)(s_fps10 + (g_skipped_frames - sk0) * 598u / d); sk0 = g_skipped_frames; } pl[pn][10]=(u16)(g_acc_drop > 65535u ? 65535u : g_acc_drop); g_acc_drop=0; { static u32 xs0; pl[pn][11]=(u16)(g_xa_starves - xs0); xs0 = g_xa_starves; } g_acc_p4max=g_acc_p8max=g_acc_p4o=g_acc_p8o=0; }
                     pn++;
                 }
                 if ((!pdone && rv >= 20400u) || pn >= 400u) {

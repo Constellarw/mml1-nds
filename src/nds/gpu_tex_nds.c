@@ -672,7 +672,7 @@ static void upload_page(int half, u32 slot, u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u1
 }
 
 #ifndef NDS_TEX_RESERVE
-#define NDS_TEX_RESERVE 1
+#define NDS_TEX_RESERVE 0
 #endif
 static u32 clut_gen(u16 clut, u32 ncolors);
 static u32 s_last_over_frame = 0x80000000u;   /* last frame the pool ran out: consolidation only runs under pressure */
