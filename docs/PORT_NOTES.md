@@ -297,3 +297,14 @@ Screens at 300 s match the old build. NATIVE_MAP=0 builds the old path.
   loads and the route still work.
 - Release defaults (skip 4, AA gate, XA catch-up), build tG: corridor 16.41 shown / 19.28 game fps, forest 15.45 / 16.45
   (8d2f970 equivalent sN: 16.33 / 19.17 and 15.17 / 16.19).
+
+## Corridor gap = ITCM layout (2026-12-16 20:10, corridor 60-340 s, skip off)
+
+- AA flag in DTCM (main RAM .data/.bss unchanged, .text unchanged): 15.79. Not data or main-RAM code layout.
+- AA off plus a dead ITCM function in front of gpu_soft_gp0 (moves every ITCM function): 1844 bytes 15.94, 192 bytes 15.95,
+  32 bytes 15.95, 8 bytes 17.95 (AA off, no pad: 17.78). The loss follows where the ITCM code sits, not what runs.
+- A spin of 200-2000 loop iterations before glFlush (AA off) gives 19.2-19.3; with the gated AA 16.26. Early flush off:
+  AA on 14.36, AA off 17.46. The corridor rate has states 2 fps apart that small timing or ITCM offset changes switch between.
+- Next: find the ITCM offset sensitivity (pad the gated-AA build to the sizes that measured fast: shift mod 32 = 8?), or align
+  the hot ITCM functions (gpu_soft_gp0, __wrap_gpu_walk_ot, ntex_bind, the GTE ops) explicitly, then check on hardware: melonDS
+  timing of ITCM fetches may not match the DS.
