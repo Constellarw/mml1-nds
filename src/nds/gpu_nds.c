@@ -164,6 +164,12 @@ void nds_gx_pal_format(u32 v) { GFX_PAL_FORMAT = v; }
 
 #define NDS_MAX_POLYS     1950u
 #ifdef MML1_DEBUG_HUD
+u32 g_gx_prams, g_gx_vrams, g_gx_rdl, g_gx_underflows, g_gx_overflows;
+#endif
+#ifndef NDS_SPRITE_AA
+#define NDS_SPRITE_AA 1
+#endif
+#ifdef MML1_DEBUG_HUD
 u32 g_acc_drop;
 #endif
 #define NDS_MAX_VERTS     5800u
@@ -807,6 +813,30 @@ static void submit_rect(const u32 *words, u32 cmd) {
     emit_gx_vtx(x, (s16)(y + h), z);
     glEnd();
 
+#if NDS_SPRITE_AA
+    if (is_textured && poly_alpha == POLY_ALPHA(31) && w <= 16 && h <= 16 &&
+        s_nds_stats.poly_submitted + 2u < NDS_MAX_POLYS && s_nds_stats.vtx_submitted + 8u < NDS_MAX_VERTS) {
+        /* small opaque sprites (dialogue glyphs, HUD digits): the 320 -> 256 downscale samples every 1.25th texel
+         * column, so a 1-texel stroke in the skipped column vanishes ("t" crossbars, the counters of "e" and "a").
+         * A second, half-transparent copy sampled half a texel to the right puts those columns back at 50%. Its own
+         * polygon ID keeps it drawing over the translucent dialogue box (same-ID translucent pixels are skipped). */
+        const t16 offs = 8;    /* half a texel in 1/16 */
+        glPolyFmt(POLY_ALPHA(15) | POLY_CULL_NONE | POLY_ID(5) | POLY_DEPTH_TEST_EQUAL | POLY_MODULATION);
+        glBegin(GL_QUADS);
+        glColor3b(r, g, b);
+        glTexCoord2t16((t16)(inttot16(u0) + offs), inttot16(v0));
+        emit_gx_vtx(x, y, z);
+        glTexCoord2t16((t16)(inttot16(u0 + w) + offs), inttot16(v0));
+        emit_gx_vtx((s16)(x + w), y, z);
+        glTexCoord2t16((t16)(inttot16(u0 + w) + offs), inttot16(v0 + h));
+        emit_gx_vtx((s16)(x + w), (s16)(y + h), z);
+        glTexCoord2t16((t16)(inttot16(u0) + offs), inttot16(v0 + h));
+        emit_gx_vtx(x, (s16)(y + h), z);
+        glEnd();
+        s_nds_stats.poly_submitted++;
+    }
+#endif
+
     s_nds_stats.rects_count++;
     s_nds_stats.poly_submitted++;
     s_frame_dirty = 1;
@@ -964,6 +994,19 @@ void nds_gpu_end_frame(void) {
     ntex_before_flush();
     glClearColor((uint8_t)(s_clear_r >> 3), (uint8_t)(s_clear_g >> 3), (uint8_t)(s_clear_b >> 3), 31);
     gxq_finish();
+#ifdef MML1_DEBUG_HUD
+    {
+        /* GX health for the HUD: polygon / vertex RAM of this frame, the min free line buffer count (RDLINES, 0-46) and
+         * the sticky DISP3DCNT bits 12 (line buffer underflow) and 13 (polygon/vertex RAM overflow), cleared by writing 1 */
+        u16 c = GFX_CONTROL;
+        g_gx_prams = GFX_POLYGON_RAM_USAGE;
+        g_gx_vrams = GFX_VERTEX_RAM_USAGE;
+        g_gx_rdl = GFX_RDLINES_COUNT & 63u;
+        if (c & (1u << 12)) g_gx_underflows++;
+        if (c & (1u << 13)) g_gx_overflows++;
+        if (c & (3u << 12)) GFX_CONTROL = c;
+    }
+#endif
     glFlush(0);
     s_gxq_on = 1;
     ntex_after_flush();
