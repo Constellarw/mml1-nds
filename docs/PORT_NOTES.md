@@ -140,3 +140,7 @@ Screens at 300 s match the old build. NATIVE_MAP=0 builds the old path.
   frame in the corridor 1327 -> 214. Mega Man, Roll and Data render as before.
 - PS1 pointer translation inlined in game_800203A8.c only (INLINE_PS1PTR_HOT=1, +5.7 KB code;
   inlining it everywhere was +49 KB for one more fps): corridor 17.86 / 3.35, forest 15.36 / 3.84.
+- 12-minute runs on 7e6248a (corridor autopilot, forest after save load): no hang; HUD heap
+  225K corridor / 189K forest, flat over the run. Support Car menu heap 162K (old build 158K).
+- Release zip rebuilt from 7e6248a (build/rel3, no HUD/autopilot, no game data);
+  clip /workspace/prints/mml1_gameplay_fps2.mp4 (33 s, Cardon Forest among the trees).
