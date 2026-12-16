@@ -950,9 +950,36 @@ void nds_gpu_end_frame(void) {
 
 /* Present the frame accumulated since the last flip. GX swaps at the next hardware vblank and keeps re-rendering the
  * last submitted scene until then, so frames are never shown half-built and nothing flickers between flips. */
+/* Early flush: the game walks its ordering table right after the flip (PS1 order: VSync, PutDispEnv, DrawOTag), so a
+ * flush at the flip makes that walk wait for the next vblank (the swap) once the RAM queue fills: up to a whole vblank
+ * of CPU per frame. When the previous flip saw exactly one walk, the frame is flushed at the end of its walk instead
+ * (the swap then happens during the game logic of the next frame). Anything drawn between that walk and the flip turns
+ * the mode off for a while (it would show as a frame of its own). */
+static u32 s_walks_this_flip, s_walks_prev_flip;
+static int s_early_flushed;
+static u32 s_early_off;
+u32 g_early_flushes;
+
+static void nds_gpu_walk_done(void) {
+    if (s_walks_this_flip == 1u && s_walks_prev_flip == 1u && s_early_off == 0u && s_in_frame && s_frame_dirty) {
+        nds_gpu_end_frame();
+        nds_gpu_begin_frame();
+        s_early_flushed = 1;
+        g_early_flushes++;
+    }
+}
+
 void nds_gpu_present(void) {
+    int early = s_early_flushed;
+    s_early_flushed = 0;
+    s_walks_prev_flip = s_walks_this_flip;
+    s_walks_this_flip = 0;
+    if (s_early_off != 0u) s_early_off--;
     if (!s_in_frame || !s_frame_dirty) {
         return;
+    }
+    if (early) {
+        s_early_off = 120u;
     }
     nds_gpu_end_frame();
     nds_gpu_begin_frame();
@@ -1491,8 +1518,11 @@ ITCM_CODE u32 __wrap_gpu_walk_ot(const u32 *ot) {
     uintptr_t off = (uintptr_t)ot - (uintptr_t)g_arena;
     u32 delivered = 0, steps = 0;
     s_nmtx_pending = 0; /* the walk consumes every packet built since the last one */
+    s_walks_this_flip++;
     if ((uintptr_t)ot < (uintptr_t)g_arena || off >= size || (off & 3u) != 0u || s_tap != NULL) {
-        return __real_gpu_walk_ot(ot);
+        u32 d = __real_gpu_walk_ot(ot);
+        nds_gpu_walk_done();
+        return d;
     }
     for (;;) {
         u32 tag = *(const u32 *)(g_arena + off);
@@ -1500,7 +1530,9 @@ ITCM_CODE u32 __wrap_gpu_walk_ot(const u32 *ot) {
         u32 next = tag & 0xFFFFFFu;
         if (len != 0u) {
             if (off + 4u + 4u * len > size) {
-                return __real_gpu_walk_ot(ot);
+                u32 d = __real_gpu_walk_ot(ot);
+                nds_gpu_walk_done();
+                return d;
             }
             const u32 *pw = (const u32 *)(g_arena + off) + 1;
             if ((len == 9u || len == 7u) && (pw[0] >> 28) == 0xFu) {
@@ -1511,10 +1543,13 @@ ITCM_CODE u32 __wrap_gpu_walk_ot(const u32 *ot) {
             delivered++;
         }
         if (next == 0xFFFFFFu) {
+            nds_gpu_walk_done();
             return delivered;
         }
         if (next >= size || (next & 3u) != 0u || ++steps > (size >> 2)) {
-            return __real_gpu_walk_ot(ot);
+            u32 d = __real_gpu_walk_ot(ot);
+            nds_gpu_walk_done();
+            return d;
         }
         off = next;
     }

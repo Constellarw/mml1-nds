@@ -117,3 +117,17 @@ Screens at 300 s match the old build. NATIVE_MAP=0 builds the old path.
 - HUD heap in the forest after the save load: 201K (old 6c827d9 build 185K, previous native
   build 165K), so +16K over the old build.
 - fps: corridor 14.08 / 4.19 vb/f (was 14.28), forest 11.66 / 5.04 (was 11.44).
+
+### Step 2a: native jointed model blocks + early flush (2026-12-16)
+- Support Car menu heap (save load, autopilot.cfg "support cd:11+600", HUD): old 6c827d9-era build
+  158K, -Os build 174K (+16K). The sav5 45K figure came from a 48-minute session, so the same
+  delta puts it at ~61K.
+- Model_draw_jointed_block (enemies, NPCs, Roll/Data) goes native: vertices to eye space on the
+  CPU (no RTPT), cull by the eye-space triple product, AVSZ slot as before, packet kind 3 names
+  the vertex table / uv record / index word; drawn by the GX. Matrix ring back to 64.
+  Corridor 14.08 -> 14.49, forest unchanged (few actors), Support room renders the same.
+- Profile: 45% of nds_native_face was the GX queue overflow spin. The game walks its OT right
+  after the flip (VSync, PutDispEnv, DrawOTag); the flush at the flip made that walk wait for the
+  swap at the next vblank. Now, when the previous flip saw a single walk, the frame is flushed at
+  the end of its walk (anything drawn after it disables the mode for 120 flips).
+  Corridor 14.49 -> 15.45 fps / 3.84 vb/f; forest 11.44 -> 12.79 / 4.58.
