@@ -368,3 +368,29 @@ NDS_LOCK_SELECT (default 0, off: the owner did not want it); with it off SELECT 
 ### Not done this session
 CPU work on the software transform / draw translation (A/B runs take 7 min and the corridor rate jumps between layout
 states, so no change could be judged in the time), Support Car heap vs the 40K floor, 245-265 s room flicker.
+
+## 2026-12-17 late morning: black flashes, frame skip, frame pacing
+
+- Black flashes in the clips (202 of 1800 captured frames fully black, top screen only): every frame the skip-behind
+  logic skipped was still flushed. The game's full-screen clear happens outside the ordering table, so the skipped frame
+  was "dirty" with no polygons and GX showed an empty (black) 3D scene for one flip. Fix e7ec003: a skipped frame is not
+  flushed. Re-recorded clip: 0 black frames. The old "shown fps" counted those black flips as frames.
+- With the black flips gone, frame skip measured worse on screen than no skip (a skipped frame holds the previous
+  image for an extra frame). Frame skip is now off by default (NDS_SKIP_BEHIND 0).
+- ft.txt (autopilot HUD builds): histogram of vblanks between swaps from 60 s, list of long frames (time, vblanks,
+  polygons, texture uploads). Results (vb = vblanks between swaps; ">4vb" = frames missing a 15 fps cadence):
+
+| build / route | mean vb (fps) | worst 1 % | frames > 4 vb |
+|---|---|---|---|
+| skip 4 (old default), corridor | 4.36 (13.8) | 13 vb | 23.5 % |
+| skip off, corridor | 3.78 (15.9) | 10 vb | 19.2 % |
+| skip 4, forest | 4.07 (14.7) | 8 vb | 10.3 % |
+| skip off, forest | 3.88 (15.4) | 6 vb | 7.2 % |
+| skip off, long route | 3.72 (16.1) | 11 vb | 21.0 % |
+
+- NDS_PACE=N (wait at the flush until N vblanks since the last swap) made everything worse (pace 4 corridor: 13.4 fps,
+  29 % of frames > 4 vb; long route 12.8 fps, 38 %): blocking the CPU at the flush delays the next frame's logic.
+  Left in as a switch, default off. A real lock needs the wait moved off the CPU path.
+- Corridor spikes: frames of exactly 10 or 16 vblanks in clusters every ~25 s (81-84 s, 105-108 s, 130-132 s) with
+  ~427 polygons, each uploading 12 textures. Next: find why the texture cache re-uploads those 12 textures (the
+  double-buffered cache or a pool eviction at that view) and spread or avoid the uploads.
