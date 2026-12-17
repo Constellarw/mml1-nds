@@ -25,6 +25,15 @@
  * (GXSTAT bit 27) commands go to a RAM queue instead, drained into GXFIFO (one command id per header word) as soon
  * as the engine runs again. POLYGON_ATTR only latches at BEGIN_VTXS, so consecutive polygons with the same format and
  * primitive share one BEGIN (the DS needs no END); COLOR / TEXIMAGE_PARAM / PLTT_BASE are written only on change. */
+#ifndef NDS_PACE_UP
+#define NDS_PACE_UP 2u     /* late frames in 8 that step the cadence up */
+#endif
+#ifndef NDS_PACE_DOWN
+#define NDS_PACE_DOWN 45u  /* early frames in a row that step it down */
+#endif
+#ifndef NDS_PACE_ADAPT
+#define NDS_PACE_ADAPT 1   /* with NDS_PACE_IRQ: adapt the cadence between 2 and 4 vblanks (NDS_PACE_IRQ = start) */
+#endif
 #ifndef NDS_PACE_IRQ
 #define NDS_PACE_IRQ 0   /* N: swap from the vblank IRQ at most every N vblanks; the CPU goes on with the next frame */
 #endif
@@ -1102,12 +1111,31 @@ static volatile int s_pace_req;
 static volatile u32 s_pace_vb, s_pace_last;
 extern void (*g_vblank_hook)(void);
 extern void ntex_flush_issued(void);
+/* adaptive cadence: the fastest of 2/3/4 vblanks per swap the scene holds. Up one step when 2 of the last 8 frames were
+ * ready too late for it; down one step after 45 frames in a row that were ready a whole vblank early. */
+static volatile u32 s_pace_ready;
+static u32 s_pace_n = NDS_PACE_IRQ, s_pace_late, s_pace_win, s_pace_early, s_pace_prev;
+u32 g_pace_n_hist[5];
 static void pace_vblank(void) {
     u32 vb = ++s_pace_vb;
-    if (s_pace_req && vb - s_pace_last >= (u32)NDS_PACE_IRQ - 1u) {
+    if (s_pace_req && vb - s_pace_last >= s_pace_n - 1u) {
         GFX_FLUSH = 0;          /* swap at the next vblank */
 #if defined(MML1_DEBUG_HUD) && defined(MML1_AUTOPILOT)
-        { extern u32 g_ft_hist[32]; static u32 s_prev_fl; u32 d = vb - s_prev_fl; s_prev_fl = vb; if (vb >= 3600u && d < 600u) g_ft_hist[d < 31u ? d : 31u]++; }
+        { extern u32 g_ft_hist[32]; static u32 s_prev_fl; u32 d = vb - s_prev_fl; s_prev_fl = vb; if (vb >= 3600u && d < 600u) { g_ft_hist[d < 31u ? d : 31u]++; g_pace_n_hist[s_pace_n]++; } }
+#endif
+#if NDS_PACE_ADAPT
+        {
+            u32 need = s_pace_ready - s_pace_prev;   /* vblanks from the previous flush to this frame being ready */
+            s_pace_prev = vb;
+            if (need > s_pace_n - 1u) s_pace_late++;
+            if (++s_pace_win >= 8u) { s_pace_win = 0; s_pace_late = 0; }
+            if (s_pace_late >= NDS_PACE_UP && s_pace_n < 4u) { s_pace_n++; s_pace_late = 0; s_pace_win = 0; s_pace_early = 0; }
+            if (s_pace_n > 2u && need + 1u <= s_pace_n - 2u) {
+                if (++s_pace_early >= NDS_PACE_DOWN) { s_pace_n--; s_pace_early = 0; s_pace_late = 0; s_pace_win = 0; }
+            } else {
+                s_pace_early = 0;
+            }
+        }
 #endif
         s_pace_last = vb + 1u;
         s_pace_req = 0;
@@ -1193,6 +1221,7 @@ void nds_gpu_end_frame(void) {
     }
 #endif
 #if NDS_PACE_IRQ
+    s_pace_ready = s_pace_vb;
     s_pace_req = 1;
     g_flush_deferred = 1;   /* the vblank IRQ writes SWAP_BUFFERS on the cadence */
 #else

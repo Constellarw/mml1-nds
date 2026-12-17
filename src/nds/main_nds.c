@@ -42,11 +42,19 @@ int nds_spu_cd_streaming(void);
 static u32 s_last_ticks;
 static uint64_t s_tick_acc;
 
+static u32 s_rv_count, s_rv_rem;
 static u32 real_vblanks(void) {
+    /* incremental (was a 64-bit division per call, 1 % of the corridor profile in __udivmoddi4) */
     u32 t = cpuGetTiming();
-    s_tick_acc += (u32)(t - s_last_ticks);
+    u32 d = (u32)(t - s_last_ticks);
     s_last_ticks = t;
-    return (u32)(s_tick_acc / NDS_TICKS_PER_VBLANK);
+    s_tick_acc += d;
+    s_rv_rem += d;
+    if (s_rv_rem >= NDS_TICKS_PER_VBLANK) {
+        if (s_rv_rem >= 8u * NDS_TICKS_PER_VBLANK) { s_rv_count += s_rv_rem / NDS_TICKS_PER_VBLANK; s_rv_rem %= NDS_TICKS_PER_VBLANK; }
+        else while (s_rv_rem >= NDS_TICKS_PER_VBLANK) { s_rv_rem -= NDS_TICKS_PER_VBLANK; s_rv_count++; }
+    }
+    return s_rv_count;
 }
 u32 nds_real_vblanks(void) { return real_vblanks(); }
 
@@ -511,6 +519,8 @@ static int try_boot_game(char *err, size_t err_size) {
     nds_audio_init();
     s_last_ticks = cpuGetTiming();
     s_tick_acc = 0;
+    s_rv_count = 0;
+    s_rv_rem = 0;
     s_virt_vb = 0;
     pc_clock_set_vblank_observer(on_game_vblank);
     pc_hooks_set_pads_update(on_pads_update);

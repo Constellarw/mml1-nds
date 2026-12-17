@@ -480,12 +480,28 @@ u32 ntex_load_feed(const u32 *words, u32 max_words) {
                 }
             }
             if (t != NULL) {
+                /* copy and compare: a reload of identical texels (the game re-sends its CLUTs every frame) does not
+                 * bump the region, so nothing that samples it is re-uploaded or rebound */
                 u16 *d = t + (((y & 15u) << 6) | (x & 63u));
                 const u16 *sp = src + hw;
-                for (k = 0; k < span; k++) {
+                u32 diff = 0;
+                k = 0;
+                if ((((uintptr_t)d | (uintptr_t)sp) & 3u) == 0u) {
+                    u32 *d32 = (u32 *)d;
+                    const u32 *s32 = (const u32 *)sp;
+                    u32 n32 = span >> 1, i;
+                    for (i = 0; i < n32; i++) {
+                        u32 nv = s32[i];
+                        diff |= d32[i] ^ nv;
+                        d32[i] = nv;
+                    }
+                    k = n32 << 1;
+                }
+                for (; k < span; k++) {
+                    diff |= (u32)(d[k] ^ sp[k]);
                     d[k] = sp[k];
                 }
-                regions |= 1u << region_index(x, y);
+                if (diff) regions |= 1u << region_index(x, y);
             }
         }
         hw += span;
