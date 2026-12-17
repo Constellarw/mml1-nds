@@ -35,7 +35,7 @@
 #define NDS_PACE_ADAPT 1   /* with NDS_PACE_IRQ: adapt the cadence between 2 and 4 vblanks (NDS_PACE_IRQ = start) */
 #endif
 #ifndef NDS_PACE_IRQ
-#define NDS_PACE_IRQ 0   /* N: swap from the vblank IRQ at most every N vblanks; the CPU goes on with the next frame */
+#define NDS_PACE_IRQ 3   /* N: swap from the vblank IRQ at most every N vblanks; the CPU goes on with the next frame */
 #endif
 #if NDS_PACE_IRQ
 #define GXQ_WORDS 6144u
