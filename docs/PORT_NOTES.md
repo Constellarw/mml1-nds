@@ -424,3 +424,28 @@ Frame-time log, t 60-340 s (vb = vblanks between swaps, miss = frame longer than
 
 The paced builds show fewer, even frames: the corridor sits at exactly 4 vb for 90 % of frames (24 % before). Captured
 clip (fixed 4): images held 2 capture frames (4 vb) 519 times against 33 single ones (unpaced: 445 vs 242).
+
+## Hot spots and spikes, round 2 (2026-12-17, 12:02-12:47 BRT)
+
+Measured with NDS_PACE_IRQ=0 (continuous frame times, 60-340 s), autopilot HUD builds, melonDS.
+
+| build | corridor fps / p99 / >4vb / <=3vb | long route fps / p99 / >4vb / <=3vb |
+|---|---|---|
+| h0 baseline | 16.5 / 10 / 16.0% / 61.8% | 16.6 / 11 / 19.8% / 62.9% |
+| h1 NDS_FACE_SCALE=1 | 16.6 / 9 / 18.3% / 62.6% | 17.1 / 10 / 19.4% / 64.0% |
+| h2 spu 32-bit divisions | 16.5 / 10 / 17.3% / 66.0% | 16.6 / 11 / 20.0% / 62.8% |
+| h4 h2 + face in ITCM | 16.8 / 10 / 16.8% / 67.7% | 16.8 / 10 / 20.4% / 61.8% |
+| h5 h4 + XA cap 4 | 16.9 / 10 / 16.8% / 67.0% | 16.9 / 10 / 20.8% / 61.8% |
+
+- NDS_FACE_SCALE: more frames over 4 vb in corridor and forest (forest 3.6% -> 5.6%): left off.
+- spu_tick did 64-bit divisions every tick (__udivmoddi4, 1% of the profile): now 32-bit when the values fit.
+  Neutral in the frame log, kept (no behaviour change).
+- nds_native_face in ITCM (NDS_FACE_ITCM, default 1): +0.2-0.3 fps on each route pair; misses within noise.
+- XA catch-up cap 10 -> 4 vblanks (NDS_XA_CATCHUP_CAP): dialogue spike frames read 12-13 CD sectors instead of
+  20-28; their mean length 9.3 -> 7.4 vb; 0 XA starves. Kept.
+- Corridor spike clusters (10/16 vb at 80, 103, 126, 150 s): they repeat with the autopilot loop (~23 s) at the same
+  poly count (418-427), with no uploads, CD reads or swap waits, and the profile of that window matches the normal one.
+  So it is a place on the route, likely game-side work (map cell / AI) rather than a renderer path. Open: a profiler
+  that samples only frames over 6 vb would name it.
+- The forest ks_load timing broke in the h2b/h5 forest runs (corridor-like histograms): forest numbers of this round
+  are not comparable with h0-F.
