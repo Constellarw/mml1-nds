@@ -726,11 +726,14 @@ static void voice_prefetch(Voice *v) {
 #ifndef NDS_SND_ASYNC
 #define NDS_SND_ASYNC 1
 #endif
+#ifndef NDS_XA_ASYNC
+#define NDS_XA_ASYNC 1
+#endif
 #if NDS_SND_ASYNC
 /* soundPlaySampleChannel waits for the ARM7's reply (fifoWaitValue32): in the corridor's 10-16 vblank frames 57 % of the
  * samples were that wait. Key-on sends the same FIFO message without waiting; the replies (channel numbers, not needed:
  * the channel is chosen here) are dropped later from the main loop. */
-static void play_async(int ch, const void *data, u32 bytes, u16 freq) {
+static void play_async_vp(int ch, const void *data, u32 bytes, u16 freq, u8 vol, u8 pan) {
     FifoMessage msg;
     while (fifoCheckValue32(FIFO_SOUND)) (void)fifoGetValue32(FIFO_SOUND);
     msg.type = SOUND_PLAY_MESSAGE;
@@ -738,13 +741,14 @@ static void play_async(int ch, const void *data, u32 bytes, u16 freq) {
     msg.SoundPlay.dataSize = bytes >> 2;
     msg.SoundPlay.loopPoint = 0;
     msg.SoundPlay.freq = freq;
-    msg.SoundPlay.volume = 0;
-    msg.SoundPlay.pan = 64;
+    msg.SoundPlay.volume = vol;
+    msg.SoundPlay.pan = pan;
     msg.SoundPlay.loop = true;
     msg.SoundPlay.format = SoundFormat_16Bit;
     msg.SoundPlay.channel = (s8)ch;
     fifoSendDatamsg(FIFO_SOUND, sizeof(msg), (u8 *)&msg);
 }
+static void play_async(int ch, const void *data, u32 bytes, u16 freq) { play_async_vp(ch, data, bytes, freq, 0, 64); }
 #endif
 void pc_spu_key_on(u32 mask) {
     spu_init();
@@ -915,8 +919,14 @@ static void xa_write(const s16 *lr, u32 frames, u32 rate) {
         DC_FlushRange(s_xa, sizeof(s_xa));
         s_xa_on = 1;
         leaveCriticalSection(ime);
+#if NDS_SND_ASYNC && NDS_XA_ASYNC
+        /* both channels' messages back to back, no wait for the ARM7 between them (they also start closer together) */
+        play_async_vp(VOICE_CHANNELS, s_xa_mono ? XA_M : s_xa[0], len * 2u, (u16)rate, (u8)xa_hw_vol(l), 0);
+        play_async_vp(VOICE_CHANNELS + 1, s_xa_mono ? XA_M : s_xa[1], len * 2u, (u16)rate, (u8)xa_hw_vol(r), 127);
+#else
         soundPlaySampleChannel(VOICE_CHANNELS, s_xa_mono ? XA_M : s_xa[0], SoundFormat_16Bit, len * 2u, (u16)rate, xa_hw_vol(l), 0, true, 0);
         soundPlaySampleChannel(VOICE_CHANNELS + 1, s_xa_mono ? XA_M : s_xa[1], SoundFormat_16Bit, len * 2u, (u16)rate, xa_hw_vol(r), 127, true, 0);
+#endif
         return;
     }
     leaveCriticalSection(ime);

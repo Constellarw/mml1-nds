@@ -12,6 +12,21 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <fat.h>
+#ifndef NDS_CD_FASTSEEK
+#define NDS_CD_FASTSEEK 1
+#endif
+/* FatFs walks the cluster chain from the start of the file on every backward seek: on a ~480 MB image that was
+ * hundreds of FAT sector reads (get_fat / move_window in the long route's 10-13 vblank frames, at each XA stream
+ * start). The lookup cache (FatFs fast seek) maps any offset to its cluster directly. */
+static void cd_fast_seek(FILE *fp) {
+#if NDS_CD_FASTSEEK
+    (void)fatInitLookupCacheFile(fp, 8u * 1024u);
+#else
+    (void)fp;
+#endif
+}
+
 /* Compact NDS CD reader supporting:
  *   1) sparse-LBA mml1_ds.pak v1 archives ("MML1PAK\0")
  *   2) raw 2352-byte Mode2 BIN files (optionally via CUE)
@@ -356,6 +371,7 @@ PcCdImage *pc_cd_image_open(const char *path, char *err, size_t err_size) {
             set_err(err, err_size, "cannot open the image %s", bin_path);
             return NULL;
         }
+        cd_fast_seek(fp);
         return open_raw_bin(fp, bin_path, err, err_size);
     }
 
@@ -364,6 +380,7 @@ PcCdImage *pc_cd_image_open(const char *path, char *err, size_t err_size) {
         set_err(err, err_size, "cannot open disc image %s", path);
         return NULL;
     }
+    cd_fast_seek(fp);
     if (fread(magic, 1, sizeof(magic), fp) == sizeof(magic) && memcmp(magic, PAK_MAGIC, sizeof(magic)) == 0) {
         rewind(fp);
         return open_pak(fp, err, err_size);
