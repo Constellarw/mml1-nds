@@ -533,6 +533,9 @@ static int try_boot_game(char *err, size_t err_size) {
     consoleClear();
     printf("MML1-NDS booting %s...\nSrc: %s\nBSS: 0x%08X + 0x%X\n",
             "ROCK_NEO.EXE", nds_cd_source_path(), (unsigned)exe.bss.addr, (unsigned)exe.bss.size);
+#if NDS_DSI_MODE
+    printf("Mode: %s, ARM9 %s MHz\n", isDSiMode() ? "DSi" : "DS", (isDSiMode() && (REG_SCFG_CLK & 1)) ? "133" : "67");
+#endif
     fflush(stdout);
 #if !MML1_DEBUG_HUD
     /* release builds keep the bottom screen dark; SELECT+B shows the statistics */
@@ -655,6 +658,10 @@ int main(int argc, char **argv) {
     if (isDSiMode()) {
         setCpuClock(true);  /* DSi / 3DS: ARM9 at 134 MHz */
     }
+#if NDS_DSI_MODE
+    nocashMessage(isDSiMode() ? ((REG_SCFG_CLK & 1) ? "MML1: DSi mode, ARM9 133 MHz" : "MML1: DSi mode, ARM9 67 MHz")
+                              : "MML1: DS mode, ARM9 67 MHz");
+#endif
 
     defaultExceptionHandler(); /* a crash shows its registers instead of freezing silently */
     nocashMessage("MML1: main start");

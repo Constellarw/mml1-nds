@@ -34,8 +34,13 @@ NDS_INCLUDES := \
 	-Iupstream/mml1/src/pc/spu
 
 EXTRA_CFLAGS ?=
+# NDS_DSI_MODE=1: DSi-mode build. The header is DSi-enhanced in every build (it still boots on DS flashcards) and
+# main() always switches the ARM9 to 133 MHz with setCpuClock(true) when it runs in DSi mode; this switch adds the
+# mode/clock line to the boot log and the debug HUD so a run can prove which mode it measured.
+NDS_DSI_MODE ?= 0
+DSI_CFLAGS := $(if $(filter 1,$(NDS_DSI_MODE)),-DNDS_DSI_MODE=1,)
 
-NDS_CFLAGS := $(EXTRA_CFLAGS) \
+NDS_CFLAGS := $(EXTRA_CFLAGS) $(DSI_CFLAGS) \
 	-mthumb -mcpu=arm946e-s+nofp -std=gnu17 -O2 \
 	-ffunction-sections -fdata-sections \
 	-D__NDS__ -DARM9 -D__BLOCKSDS__ \
