@@ -444,3 +444,8 @@ clip (fixed 4): images held 2 capture frames (4 vb) 519 times against 33 single 
 | corridor | 133 MHz | 17.5 | 6 vb | 3.1 % | 0 % | 63.0 % | 33.9 % |
 | long route | 67 MHz (release) | 13.5 | 11 vb | 17.5 % | | | |
 | long route | 133 MHz | 17.0 | 7 vb | 3.2 % | 0 % | 54.4 % | 42.4 % |
+- Forest (Cardon Forest save, ks_load.txt) was not measured: on the loaded box the wall-clock key script missed the
+  load menu twice (one run stayed in the corridor, one sat on a black st07 screen), so those ft.txt files are discarded.
+- Clip (133 MHz stand-in, debug HUD + autopilot long route, real time with audio, 100 s): dialogue boxes, corridor,
+  the Reaverbot room. Frame check over 3000 captured frames: 0 black frames. The box ran other melonDS jobs at the same
+  time, so the clip's real-time pacing is not a measurement; the ft.txt numbers above are.
