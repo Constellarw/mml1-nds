@@ -345,7 +345,7 @@ double-buffered texture cache. Neither prototype was kept.
 | route      | gated AA (aA)   | no AA (aN)      |
 |------------|-----------------|-----------------|
 | corridor   | 16.41 / 19.28 (x2, identical) | 16.40 / 19.18 (x2, identical) |
-| forest     | FOREST_AA       | 15.49 / 16.50   |
+| forest     | 15.49 / 16.51   | 15.49 / 16.50   |
 | long route | 16.84 / 19.54   | 16.84 / 19.56   |
 
 Runs are deterministic (repeat runs give the same numbers). With the frame skip on, the AA gate costs nothing measurable
