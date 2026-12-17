@@ -320,3 +320,20 @@ Screens at 300 s match the old build. NATIVE_MAP=0 builds the old path.
   GX stall. Adding the counters alone flipped the AA-off build to the slow state (16.03). The corridor rate is chaotic in
   this emulator (any code change flips it between about 15.9 and 17.8); no layout rule found, so no robust fix.
 - Decision pending: gated AA stays on (dialogue strokes kept); the real DS needs a measurement before spending more time here.
+
+## Part B: SD I/O share (NDS_SD_DEBUG), async SD vs GX display lists
+
+NDS_SD_DEBUG times CD image reads (pc_cd_image_read, which includes XA streaming) and SPU swap reads/writes, logged as
+permille of wall time in perf cols 9/10 (t 60-340, build zS, melonDS):
+
+| scene    | fps   | CD reads | SPU swap |
+|----------|-------|----------|----------|
+| corridor | 16.40 | 0.0 %    | 0.0 %    |
+| forest   | 15.47 | 0.33 %   | 0.02 %   |
+
+SPU swap over 340 s: corridor 200 in / 518 out, forest 80 in / 494 out, almost all during stage loads. SD time is
+large only while loading (t < 60: ~10 % of wall time), when the game itself waits on the CD. Async SD on the ARM7
+would therefore buy ~0 fps in gameplay (and needs a custom ARM7 binary plus DLDI ARM7 mode, which R4 drivers may not
+support). GX per-part display lists only save FIFO submission, which the stall counters already put under 1 %; the
+CPU cost is the software transform/GP0 translation, and caching it is blocked by per-frame animation and the
+double-buffered texture cache. Neither prototype was kept.
