@@ -403,6 +403,9 @@ static void native_load_matrix(const s32 *m16) {
     for (int k = 0; k < 16; k++) *(vu32 *)0x04000458u = (u32)m16[k];
 }
 
+#ifndef NDS_FACE_SCALE
+#define NDS_FACE_SCALE 0
+#endif
 #ifndef NDS_FACE_ALIGN
 #define NDS_FACE_ALIGN 0
 #endif
@@ -447,15 +450,34 @@ void nds_native_face(const u32 *w) {
             s_nbase[3][1] = hh * m[10] + cy * m[11];
             s_nbase[3][3] = m[11] << 8;
             s_nbase_key = key;
+#if NDS_FACE_SCALE
+            {
+                /* the camera matrix with its depth column equal to w, kept in position stack slot 1; each face then
+                 * restores it and scales depth by its painter z (6 FIFO words instead of a 17-word 4x4 load) */
+                s32 b16[16];
+                for (int i = 0; i < 4; i++) {
+                    b16[i * 4 + 0] = s_nbase[i][0];
+                    b16[i * 4 + 1] = s_nbase[i][1];
+                    b16[i * 4 + 2] = s_nbase[i][3];
+                    b16[i * 4 + 3] = s_nbase[i][3];
+                }
+                native_load_matrix(b16);
+                gx_cmd1(0x13u, 1u);
+            }
+#endif
         }
     }
     zp = next_poly_z();
+#if NDS_FACE_SCALE
+    (void)m16;
+#else
     for (int i = 0; i < 4; i++) {
         m16[i * 4 + 0] = s_nbase[i][0];
         m16[i * 4 + 1] = s_nbase[i][1];
         m16[i * 4 + 2] = (s32)(((s64)s_nbase[i][3] * zp) >> 12);
         m16[i * 4 + 3] = s_nbase[i][3];
     }
+#endif
     if (kind == 0u) {
         /* map model face: uv words behind the colour-list pointer, corners as x, y, z halfwords */
         extern u8 g_arena[];
@@ -543,7 +565,16 @@ void nds_native_face(const u32 *w) {
             poly_alpha = POLY_ALPHA(6);
         }
     }
+#if NDS_FACE_SCALE
+    gx_cmd1(0x14u, 1u);
+    if (gxq_queueing(4u)) {
+        s_gxq[s_gxq_n++] = 0x1Bu; s_gxq[s_gxq_n++] = 4096u; s_gxq[s_gxq_n++] = 4096u; s_gxq[s_gxq_n++] = (u32)(s32)zp;
+    } else {
+        *(vu32 *)0x0400046Cu = 4096u; *(vu32 *)0x0400046Cu = 4096u; *(vu32 *)0x0400046Cu = (u32)(s32)zp;
+    }
+#else
     native_load_matrix(m16);
+#endif
     s_native_mv = 1;
     glPolyFmt(poly_alpha | POLY_CULL_NONE | POLY_ID(is_semi ? 1 : 0) | POLY_DEPTH_TEST_LESS | POLY_MODULATION);
     glBegin(tri ? GL_TRIANGLES : GL_QUADS);
