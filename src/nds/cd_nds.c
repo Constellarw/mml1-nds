@@ -417,6 +417,73 @@ int pc_cd_image_track(const PcCdImage *image, u32 track, u32 *start, u32 *frames
     return 0;
 }
 
+#ifndef NDS_XA_PREDICT
+#define NDS_XA_PREDICT 1
+#endif
+/* XA interleave prediction: while a stream plays (the drive handed the decoder a sector in the last 32 reads), once two
+ * sectors of the wanted (file, channel) were read exactly 'stride' LBAs apart, the LBAs strictly between the last one
+ * and the next are the other channels' sectors: the drive's filter drops them, so they are not read at all; only the
+ * header / subheader bytes the drive looks at are written (another channel of the same file, audio + real-time). */
+extern u8 g_xa_want_file, g_xa_want_chan;
+extern u32 g_xa_want_read;
+extern u32 g_cd_reads;
+u32 g_xa_pred_hits, g_xa_pred_bad, g_xa_pred_learn;
+static s32 s_xp_last = -1000, s_xp_stride;
+static u8 s_xp_file, s_xp_chan;
+static u8 s_xp_hdr[PC_CD_OFF_SUBHEADER + 8u];
+static void xa_predict_learn(s32 lba, const u8 *raw) {
+    const u8 *sub = raw + PC_CD_OFF_SUBHEADER;
+    int ours = raw[PC_CD_OFF_HEADER + 3] == 2 && (sub[2] & 0x44u) == 0x44u &&
+               sub[0] == g_xa_want_file && sub[1] == g_xa_want_chan && g_cd_reads - g_xa_want_read < 32u;
+#ifdef NDS_XA_PREDICT_VERIFY
+    if (s_xp_stride > 0 && sub[0] == s_xp_file && lba > s_xp_last && lba - s_xp_last < s_xp_stride) {
+        /* verify build: this sector would have been predicted as another channel */
+        if (ours || raw[PC_CD_OFF_HEADER + 3] != 2 || (sub[2] & 0x44u) != 0x44u) g_xa_pred_bad++; else g_xa_pred_hits++;
+        return;
+    }
+#endif
+    if (!ours) return;
+    if (sub[0] == s_xp_file && sub[1] == s_xp_chan && lba - s_xp_last >= 2 && lba - s_xp_last <= 32) {
+        if (s_xp_stride != lba - s_xp_last) g_xa_pred_learn++;
+        s_xp_stride = lba - s_xp_last;
+    } else {
+        s_xp_stride = 0;
+    }
+    s_xp_last = lba;
+    s_xp_file = sub[0];
+    s_xp_chan = sub[1];
+    memcpy(s_xp_hdr, raw, sizeof(s_xp_hdr));
+}
+static int xa_predict_other(s32 lba, u8 *out) {
+#if NDS_XA_PREDICT && !defined(NDS_XA_PREDICT_VERIFY)
+    s32 d = lba - s_xp_last;
+    if (s_xp_stride <= 0 || g_cd_reads - g_xa_want_read >= 32u || g_xa_want_file != s_xp_file ||
+        g_xa_want_chan != s_xp_chan) {
+        return 0;
+    }
+    if (d <= 0 || d >= s_xp_stride) {
+        if (d > s_xp_stride || d <= 0) s_xp_stride = 0;   /* left the pattern (a seek): read and learn again */
+        return 0;
+    }
+    g_cd_reads++;
+    g_xa_pred_hits++;
+    memcpy(out, s_xp_hdr, sizeof(s_xp_hdr));
+    {
+        u8 mm = 0, ss = 0, ff = 0;
+        pc_cd_lba_to_msf(lba, &mm, &ss, &ff);
+        out[PC_CD_OFF_HEADER + 0] = pc_cd_to_bcd(mm);
+        out[PC_CD_OFF_HEADER + 1] = pc_cd_to_bcd(ss);
+        out[PC_CD_OFF_HEADER + 2] = pc_cd_to_bcd(ff);
+    }
+    out[PC_CD_OFF_SUBHEADER + 1] = out[PC_CD_OFF_SUBHEADER + 5] = (u8)(s_xp_chan ^ 1u);
+    out[PC_CD_OFF_SUBHEADER + 2] = out[PC_CD_OFF_SUBHEADER + 6] = (u8)(out[PC_CD_OFF_SUBHEADER + 2] & ~0x81u);  /* no EOR / EOF */
+    return 1;
+#else
+    (void)lba; (void)out;
+    return 0;
+#endif
+}
+
 static const PakRange *find_pak_range(const PcCdImage *image, u32 lba) {
     long lo = 0, hi = (long)image->range_count - 1;
     while (lo <= hi) {
@@ -499,6 +566,9 @@ int pc_cd_image_read(PcCdImage *image, s32 lba, u8 *out, char *err, size_t err_s
                 set_err(err, err_size, "PAK seek error at LBA %d", (int)lba);
                 return -1;
             }
+            if (raw && xa_predict_other(lba, out)) {
+                return 0;   /* no SD access: an interleaved sector of another channel, from the stream's stride */
+            }
             if (raw) {
                 /* header first: an XA audio sector of another (file, channel) than the stream playing would be dropped
                  * by the drive's filter, so its 2328 data bytes are not read (XA interleaves 8 channels: 7 of 8
@@ -511,6 +581,7 @@ int pc_cd_image_read(PcCdImage *image, s32 lba, u8 *out, char *err, size_t err_s
                     return -1;
                 }
                 g_cd_reads++;
+                xa_predict_learn(lba, slot->data);
                 if ((slot->data[PC_CD_OFF_SUBHEADER + 2] & 0x04u) && g_cd_reads - g_xa_want_read < 32u &&
                     (slot->data[PC_CD_OFF_SUBHEADER] != g_xa_want_file || slot->data[PC_CD_OFF_SUBHEADER + 1] != g_xa_want_chan)) {
                     memset(slot->data + hdr, 0, PC_CD_SECTOR_SIZE - hdr);

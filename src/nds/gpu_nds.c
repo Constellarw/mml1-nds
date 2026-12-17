@@ -1189,6 +1189,7 @@ void nds_ft_dump(const char *path) {
     FILE *f = fopen(path, "w");
     if (!f) return;
     for (int i = 0; i < 32; i++) if (g_ft_hist[i]) fprintf(f, "H %d %u\n", i, (unsigned)g_ft_hist[i]);
+    { extern u32 g_xa_pred_hits, g_xa_pred_bad, g_xa_pred_learn; fprintf(f, "X %u %u %u\n", (unsigned)g_xa_pred_hits, (unsigned)g_xa_pred_bad, (unsigned)g_xa_pred_learn); }
     for (u32 i = 0; i < g_ft_n; i++) { fprintf(f, "L"); for (int k = 0; k < 13; k++) fprintf(f, " %u", (unsigned)g_ft_log[i][k]); fprintf(f, "\n"); }
     fclose(f);
 }
