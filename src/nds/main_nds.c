@@ -50,6 +50,11 @@ static u32 real_vblanks(void) {
 }
 u32 nds_real_vblanks(void) { return real_vblanks(); }
 
+#ifdef NDS_SD_DEBUG
+#define NDS_SD_DEBUG_ON 1
+#else
+#define NDS_SD_DEBUG_ON 0
+#endif
 static u32 s_logic_ticks;
 #ifdef MML1_AUTOPILOT
 static u32 s_ap_pass, s_ap_cd, s_ap_since;
@@ -170,7 +175,7 @@ static void on_game_vblank(u32 vblank) {
 #ifdef NDS_DLG_DEBUG
                     { extern u32 g_dlg_dbg, g_aa_calls; pl[pn][8] = (u16)g_dlg_dbg; pl[pn][9] = (u16)(g_aa_calls > 65535u ? 65535u : g_aa_calls); g_dlg_dbg = 0; g_aa_calls = 0; }
 #endif
- { extern u32 g_skipped_frames; static u32 sk0; if (g_skipped_frames != sk0) pl[pn][9] = (u16)(s_fps10 + (g_skipped_frames - sk0) * 598u / d); sk0 = g_skipped_frames; } pl[pn][10]=(u16)(g_acc_drop > 65535u ? 65535u : g_acc_drop); g_acc_drop=0; { static u32 xs0; pl[pn][11]=(u16)(g_xa_starves - xs0); xs0 = g_xa_starves; } g_acc_p4max=g_acc_p8max=g_acc_p4o=g_acc_p8o=0; }
+ { extern u32 g_skipped_frames; static u32 sk0; if (g_skipped_frames != sk0 && !NDS_SD_DEBUG_ON) pl[pn][9] = (u16)(s_fps10 + (g_skipped_frames - sk0) * 598u / d); sk0 = g_skipped_frames; } pl[pn][10]=(u16)(g_acc_drop > 65535u ? 65535u : g_acc_drop); g_acc_drop=0; { static u32 xs0; pl[pn][11]=(u16)(g_xa_starves - xs0); xs0 = g_xa_starves; } g_acc_p4max=g_acc_p8max=g_acc_p4o=g_acc_p8o=0; }
                     pn++;
                 }
                 if ((!pdone && rv >= 20400u) || pn >= 400u) {
