@@ -514,3 +514,15 @@ Measured with NDS_PACE_IRQ=0 (continuous frame times, 60-340 s), autopilot HUD b
 | h15 + clock lines | 22.0 / 6 / 5.3% / 82.6% / 6 | 16.3 / 5 / 3.0% / 28.1% |
 
 Adaptive (release default): corridor 17.1 / 5 / 2.6% (p13), long 16.6 / 6 / 5.5%, forest 15.3 / 4 / 0.1% (p15).
+
+## Round 2026-12-17 14:44 BRT: memcpy callers / render-bound frames
+
+- MML1_MEMCPY_PROF (memcpy_nds.c) records each memcpy caller over vb 5700-7500 and prints M lines in ft.txt. Long route, by bytes: LoadImage 7728 calls / 7.9 MB, pc_cd_image_read 829 / 1.9 MB, f_read 0.5 MB. By call count: Mesh_draw_textured (4 call sites, ~27.5k calls each, 8 bytes per call), plus ScaleMatrix and MulMatrix0.
+- NDS_LOADIMAGE_DIRECT (loadimage_nds.c, linked with --wrap=LoadImage): when the source is word-aligned, feeds the words straight to gpu_soft_gp0 with no staging copy.
+- NDS_MEMCPY_SMALL: fast paths for 8- and 4-byte copies.
+- A/B, no pacing (fps / p99 / >4 vb / frames >=8 vb):
+  - long h15 22.0/6/5.3%/6; h17 22.2/6/5.0%/3.
+  - Same pair with NDS_LAYOUT_PAD=48: h15p 22.0/6/5.3%/11; h17p 22.2/6/5.0%/3. The result holds across layouts.
+  - forest h15 16.3/5/3.0%; h16 16.3/5/3.9%; h17 16.3/5/4.2%.
+- Verdict: marginal. Long route +0.2 fps with fewer spikes; forest fps unchanged and slightly more 5 vb frames. Not a clear win over h15, so the release zip (rN15, 14:34) was NOT replaced. Both switches stay on in the branch (neutral to slightly positive).
+- Still open: ntex_bind and nds_native_face/entry inner loops. ITCM has only ~1.1 KB free, so entry (3.2 KB) does not fit.
