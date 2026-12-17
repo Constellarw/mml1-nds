@@ -1123,13 +1123,15 @@ void nds_gpu_end_frame(void) {
     {
         /* frame-time log: vblanks between swaps (as the viewer sees them), from 60 s on; long ones listed */
         extern u32 nds_real_vblanks(void);
-        static u32 s_ft_prev;
+        extern u32 nds_tex_upload_count(void);
+        static u32 s_ft_prev, s_ft_up;
         u32 vb = nds_real_vblanks(), dt = vb - s_ft_prev;
         s_ft_prev = vb;
         if (vb >= 3600u && dt < 600u) {
             g_ft_hist[dt < 31u ? dt : 31u]++;
-            if (dt >= 6u && g_ft_n < 128u) { g_ft_log[g_ft_n][0] = vb; g_ft_log[g_ft_n][1] = dt; g_ft_log[g_ft_n][2] = s_nds_stats.poly_submitted; g_ft_log[g_ft_n][3] = g_skipped_frames; g_ft_n++; }
+            if (dt >= 6u && g_ft_n < 128u) { g_ft_log[g_ft_n][0] = vb; g_ft_log[g_ft_n][1] = dt; g_ft_log[g_ft_n][2] = s_nds_stats.poly_submitted; g_ft_log[g_ft_n][3] = nds_tex_upload_count() - s_ft_up; g_ft_n++; }
         }
+        s_ft_up = nds_tex_upload_count();
     }
 #endif
 #if NDS_PACE
@@ -1748,7 +1750,7 @@ u32 __real_gpu_walk_ot(const u32 *ot);
  * vblanks, this frame's ordering table is walked for its VRAM transfers and environment only (no polygon reaches GX, no
  * texture is bound or uploaded). Nothing gets flushed, and GX keeps showing the last scene. Never two frames in a row. */
 #ifndef NDS_SKIP_BEHIND
-#define NDS_SKIP_BEHIND 4
+#define NDS_SKIP_BEHIND 0   /* off: a skipped frame holds the last image for an extra frame (uneven motion), measured worse on screen */
 #endif
 u32 g_skipped_frames;
 #if NDS_SKIP_BEHIND

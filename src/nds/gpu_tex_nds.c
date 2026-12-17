@@ -1204,3 +1204,6 @@ void ntex_get_stats(NdsTexStats *out) {
         *out = s_st;
     }
 }
+
+/* debug: texture + palette uploads so far (frame-time log) */
+u32 nds_tex_upload_count(void) { return s_st.tex_uploads + s_st.pal_uploads; }
