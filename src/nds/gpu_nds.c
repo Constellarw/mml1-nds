@@ -25,7 +25,19 @@
  * (GXSTAT bit 27) commands go to a RAM queue instead, drained into GXFIFO (one command id per header word) as soon
  * as the engine runs again. POLYGON_ATTR only latches at BEGIN_VTXS, so consecutive polygons with the same format and
  * primitive share one BEGIN (the DS needs no END); COLOR / TEXIMAGE_PARAM / PLTT_BASE are written only on change. */
+#ifndef NDS_PACE_IRQ
+#define NDS_PACE_IRQ 0   /* N: swap from the vblank IRQ at most every N vblanks; the CPU goes on with the next frame */
+#endif
+#if NDS_PACE_IRQ
+#define GXQ_WORDS 6144u
+#else
 #define GXQ_WORDS 2048u
+#endif
+extern volatile int g_flush_deferred;
+#if NDS_PACE_IRQ
+extern void (*g_vblank_hook)(void);
+static void pace_vblank(void);
+#endif
 static u32 s_gxq[GXQ_WORDS];
 static u32 s_gxq_n;
 static int s_gxq_on;
@@ -60,13 +72,15 @@ static inline int gxq_queueing(u32 words) {
     return 0;
 #endif
     if (!s_gxq_on) return 0;
-    if (!(GFX_STATUS & (1u << 27))) {
+    if (!g_flush_deferred && !(GFX_STATUS & (1u << 27))) {
         gxq_drain();
         return 0;
     }
     if (s_gxq_n + words > GXQ_WORDS) {
         g_gxq_overflows++;
         { ST_BEGIN();
+        while (g_flush_deferred) {
+        }
         while (GFX_STATUS & (1u << 27)) {
         }
         ST_END(2); }
@@ -102,6 +116,8 @@ static inline void gx_cmd2(u32 cmd, u32 p0, u32 p1) {
 static void gxq_finish(void) {
     if (s_gxq_on) {
         ST_BEGIN();
+        while (g_flush_deferred) {
+        }
         while (GFX_STATUS & (1u << 27)) {
         }
         ST_END(1);
@@ -1032,6 +1048,9 @@ void nds_gpu_init(void) {
     glAlphaFunc(1);
     glClearColor(0, 0, 0, 31);
     glClearPolyID(63);
+#if NDS_PACE_IRQ
+    g_vblank_hook = pace_vblank;
+#endif
     glClearDepth(GL_MAX_DEPTH);
     glViewport(0, 0, 255, 191);
 
@@ -1078,15 +1097,34 @@ void nds_gpu_begin_frame(void) {
 #ifndef NDS_PACE
 #define NDS_PACE 0
 #endif
+#if NDS_PACE_IRQ
+static volatile int s_pace_req;
+static volatile u32 s_pace_vb, s_pace_last;
+extern void (*g_vblank_hook)(void);
+extern void ntex_flush_issued(void);
+static void pace_vblank(void) {
+    u32 vb = ++s_pace_vb;
+    if (s_pace_req && vb - s_pace_last >= (u32)NDS_PACE_IRQ - 1u) {
+        GFX_FLUSH = 0;          /* swap at the next vblank */
+#if defined(MML1_DEBUG_HUD) && defined(MML1_AUTOPILOT)
+        { extern u32 g_ft_hist[32]; static u32 s_prev_fl; u32 d = vb - s_prev_fl; s_prev_fl = vb; if (vb >= 3600u && d < 600u) g_ft_hist[d < 31u ? d : 31u]++; }
+#endif
+        s_pace_last = vb + 1u;
+        s_pace_req = 0;
+        ntex_flush_issued();
+        g_flush_deferred = 0;
+    }
+}
+#endif
 #if defined(MML1_DEBUG_HUD) && defined(MML1_AUTOPILOT)
 extern u32 g_skipped_frames;
-u32 g_ft_hist[32], g_ft_log[128][4], g_ft_n;
+u32 g_ft_hist[32], g_ft_log[160][9], g_ft_n;
 #include <stdio.h>
 void nds_ft_dump(const char *path) {
     FILE *f = fopen(path, "w");
     if (!f) return;
     for (int i = 0; i < 32; i++) if (g_ft_hist[i]) fprintf(f, "H %d %u\n", i, (unsigned)g_ft_hist[i]);
-    for (u32 i = 0; i < g_ft_n; i++) fprintf(f, "L %u %u %u %u\n", (unsigned)g_ft_log[i][0], (unsigned)g_ft_log[i][1], (unsigned)g_ft_log[i][2], (unsigned)g_ft_log[i][3]);
+    for (u32 i = 0; i < g_ft_n; i++) { fprintf(f, "L"); for (int k = 0; k < 9; k++) fprintf(f, " %u", (unsigned)g_ft_log[i][k]); fprintf(f, "\n"); }
     fclose(f);
 }
 #endif
@@ -1123,15 +1161,22 @@ void nds_gpu_end_frame(void) {
     {
         /* frame-time log: vblanks between swaps (as the viewer sees them), from 60 s on; long ones listed */
         extern u32 nds_real_vblanks(void);
-        extern u32 nds_tex_upload_count(void);
-        static u32 s_ft_prev, s_ft_up;
-        u32 vb = nds_real_vblanks(), dt = vb - s_ft_prev;
+        extern void nds_ft_counters(u32 *o);
+        static u32 s_ft_prev, s_ft_c[6];
+        u32 c[6], vb = nds_real_vblanks(), dt = vb - s_ft_prev;
         s_ft_prev = vb;
+        nds_ft_counters(c);
         if (vb >= 3600u && dt < 600u) {
+#if !NDS_PACE_IRQ
             g_ft_hist[dt < 31u ? dt : 31u]++;
-            if (dt >= 6u && g_ft_n < 128u) { g_ft_log[g_ft_n][0] = vb; g_ft_log[g_ft_n][1] = dt; g_ft_log[g_ft_n][2] = s_nds_stats.poly_submitted; g_ft_log[g_ft_n][3] = nds_tex_upload_count() - s_ft_up; g_ft_n++; }
+#endif
+            if (dt >= 6u && g_ft_n < 160u) {
+                g_ft_log[g_ft_n][0] = vb; g_ft_log[g_ft_n][1] = dt; g_ft_log[g_ft_n][2] = s_nds_stats.poly_submitted;
+                for (int k = 0; k < 6; k++) g_ft_log[g_ft_n][3 + k] = c[k] - s_ft_c[k];
+                g_ft_n++;
+            }
         }
-        s_ft_up = nds_tex_upload_count();
+        for (int k = 0; k < 6; k++) s_ft_c[k] = c[k];
     }
 #endif
 #if NDS_PACE
@@ -1147,9 +1192,14 @@ void nds_gpu_end_frame(void) {
         s_last_flush_vb = vb + 1u;
     }
 #endif
+#if NDS_PACE_IRQ
+    s_pace_req = 1;
+    g_flush_deferred = 1;   /* the vblank IRQ writes SWAP_BUFFERS on the cadence */
+#else
     { ST_BEGIN();
     glFlush(0);
     ST_END(3); }
+#endif
     s_gxq_on = 1;
     ntex_after_flush();
     s_nds_stats.frame_count++;

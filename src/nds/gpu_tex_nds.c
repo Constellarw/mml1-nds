@@ -103,9 +103,14 @@ static u32 s_lb_key = 0xFFFFFFFFu, s_lb_gen, s_lb_frame;
 static int s_lb_voff, s_lb_semi;
 static u32 s_lb_tex, s_lb_pal;
 
+/* deferred flush (NDS_PACE_IRQ in gpu_nds.c): the frame's SWAP_BUFFERS is written from this IRQ on the cadence */
+volatile int g_flush_deferred;
+void (*g_vblank_hook)(void);
 static void on_hw_vblank(void) {
     s_hw_vb++;
+    if (g_vblank_hook) g_vblank_hook();
 }
+void ntex_flush_issued(void) { s_flush_vb = s_hw_vb; }
 
 static inline u32 tile_index(u32 x, u32 y) {
     return ((y & 511u) >> 4) * TILES_X + ((x & 1023u) >> 6);
@@ -256,7 +261,7 @@ static void upload_page(int half, u32 slot, u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u1
 static void upload_pal(int half, u32 off, u16 clut, u32 ncolors);
 
 static inline int swap_done(void) {
-    return !s_swap_pending || (s_hw_vb != s_flush_vb && !(GFX_STATUS & (1u << 27)));
+    return !s_swap_pending || (!g_flush_deferred && s_hw_vb != s_flush_vb && !(GFX_STATUS & (1u << 27)));
 }
 
 /* The back half may be written only once the 3D engine has stopped reading it: after the swap that followed the
@@ -327,6 +332,10 @@ static void ensure_back_lcd(void) {
         return;
     }
     if (s_swap_pending) {
+        if (g_flush_deferred) {
+            s_st.swap_waits++;
+            while (g_flush_deferred) swiWaitForVBlank();
+        }
         if (s_hw_vb == s_flush_vb || (GFX_STATUS & (1u << 27))) {
             s_st.swap_waits++;
             while (s_hw_vb == s_flush_vb) {
@@ -1207,3 +1216,9 @@ void ntex_get_stats(NdsTexStats *out) {
 
 /* debug: texture + palette uploads so far (frame-time log) */
 u32 nds_tex_upload_count(void) { return s_st.tex_uploads + s_st.pal_uploads; }
+/* debug: counters for the frame-time log */
+void nds_ft_counters(u32 *o) {
+    extern u32 g_cd_reads;
+    o[0] = s_st.tex_uploads; o[1] = s_st.pal_uploads; o[2] = s_st.tex_upload_bytes >> 10; o[3] = s_st.load_images;
+    o[4] = s_st.swap_waits; o[5] = g_cd_reads;
+}
