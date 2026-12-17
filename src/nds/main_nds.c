@@ -78,6 +78,14 @@ static u32 s_rtps_f, s_mvm_f, s_ncl_f, s_xfer_f, s_cmd_f; /* per presented frame
 extern uint32_t nds_gte_ops[64];
 extern uint32_t nds_gte_xfers;
 
+/* frame-time log extras (cumulative): virtual vblanks, idle wait in 1/16 vblank, logic ticks, VSync calls */
+static u32 s_vsync_calls;
+void nds_ft_extra(u32 *o) {
+    o[0] = s_virt_vb;
+    o[1] = (u32)(((u64)s_idle_ticks * 16u) / NDS_TICKS_PER_VBLANK);
+    o[2] = s_logic_ticks;
+    o[3] = s_vsync_calls;
+}
 /* the game's Pads_update runs once per pass of Game_run_frame_loop: count logic ticks there */
 static void on_pads_update(void) {
     s_logic_ticks++;
@@ -491,6 +499,7 @@ static void catch_up_clock(void) {
 }
 s32 __real_VSync(s32 mode);
 s32 __wrap_VSync(s32 mode) {
+    s_vsync_calls++;
     if (mode != 1) catch_up_clock();
     return __real_VSync(mode);
 }

@@ -1183,13 +1183,13 @@ static void pace_vblank(void) {
 #endif
 #if defined(MML1_DEBUG_HUD) && defined(MML1_AUTOPILOT)
 extern u32 g_skipped_frames;
-u32 g_ft_hist[32], g_ft_log[160][9], g_ft_n;
+u32 g_ft_hist[32], g_ft_log[160][13], g_ft_n;
 #include <stdio.h>
 void nds_ft_dump(const char *path) {
     FILE *f = fopen(path, "w");
     if (!f) return;
     for (int i = 0; i < 32; i++) if (g_ft_hist[i]) fprintf(f, "H %d %u\n", i, (unsigned)g_ft_hist[i]);
-    for (u32 i = 0; i < g_ft_n; i++) { fprintf(f, "L"); for (int k = 0; k < 9; k++) fprintf(f, " %u", (unsigned)g_ft_log[i][k]); fprintf(f, "\n"); }
+    for (u32 i = 0; i < g_ft_n; i++) { fprintf(f, "L"); for (int k = 0; k < 13; k++) fprintf(f, " %u", (unsigned)g_ft_log[i][k]); fprintf(f, "\n"); }
     fclose(f);
 }
 #endif
@@ -1227,21 +1227,24 @@ void nds_gpu_end_frame(void) {
         /* frame-time log: vblanks between swaps (as the viewer sees them), from 60 s on; long ones listed */
         extern u32 nds_real_vblanks(void);
         extern void nds_ft_counters(u32 *o);
-        static u32 s_ft_prev, s_ft_c[6];
-        u32 c[6], vb = nds_real_vblanks(), dt = vb - s_ft_prev;
+        extern void nds_ft_extra(u32 *o);
+        static u32 s_ft_prev, s_ft_c[10];
+        u32 c[10], vb = nds_real_vblanks(), dt = vb - s_ft_prev;
         s_ft_prev = vb;
         nds_ft_counters(c);
+        nds_ft_extra(c + 6);
+        { extern void nds_prof_frame(u32 vb); nds_prof_frame(dt); }
         if (vb >= 3600u && dt < 600u) {
 #if !NDS_PACE_IRQ
             g_ft_hist[dt < 31u ? dt : 31u]++;
 #endif
             if (dt >= 6u && g_ft_n < 160u) {
                 g_ft_log[g_ft_n][0] = vb; g_ft_log[g_ft_n][1] = dt; g_ft_log[g_ft_n][2] = s_nds_stats.poly_submitted;
-                for (int k = 0; k < 6; k++) g_ft_log[g_ft_n][3 + k] = c[k] - s_ft_c[k];
+                for (int k = 0; k < 10; k++) g_ft_log[g_ft_n][3 + k] = c[k] - s_ft_c[k];
                 g_ft_n++;
             }
         }
-        for (int k = 0; k < 6; k++) s_ft_c[k] = c[k];
+        for (int k = 0; k < 10; k++) s_ft_c[k] = c[k];
     }
 #endif
 #if NDS_PACE

@@ -5,6 +5,18 @@
  * uv / CLUT / tpage words and its screen-point words carry the native header, the vertex table and the index word for gpu_nds.c. */
 extern s32 D_80098550;
 
+#ifndef NDS_MESH_VCACHE
+#define NDS_MESH_VCACHE 1
+#endif
+#if NDS_MESH_VCACHE
+/* eye-space corners of the current vertex table, shared by the faces (and the tri / quad calls) that index them: valid
+ * while the table address and the GTE control registers (the part's matrix) are unchanged */
+static s32 s_mvc[256][3];
+static u16 s_mvc_tag[256];
+static u16 s_mvc_gen;
+static u32 s_mvc_vaddr = 0xFFFFFFFFu, s_mvc_cgen;
+extern unsigned int nds_gte_cgen;
+#endif
 static __attribute__((noinline)) int nds_native_mesh(void *mesh, u32 *ot, u32 *verts, int quad) {
     u32 *hw = mesh;
     u32 *list = PS1_KUSEG_P(u32, hw[quad ? MESH_HDR_QUADS_WORD : MESH_HDR_TRIS_WORD]);
@@ -32,6 +44,16 @@ static __attribute__((noinline)) int nds_native_mesh(void *mesh, u32 *ot, u32 *v
     hdr = 0xF0000000u | ((u32)mtx << 22) | (((rgb >> 25) & 1u) << 21) | (1u << 18) | ((u32)quad << 17) | (3u << 15) |
           ((rgb >> 3) & 0x1Fu) | (((rgb >> 11) & 0x1Fu) << 5) | (((rgb >> 19) & 0x1Fu) << 10);
     vaddr = PS1_A(vertex);
+#if NDS_MESH_VCACHE
+    if (vaddr != s_mvc_vaddr || nds_gte_cgen != s_mvc_cgen) {
+        s_mvc_vaddr = vaddr;
+        s_mvc_cgen = nds_gte_cgen;
+        if (++s_mvc_gen == 0) {
+            memset(s_mvc_tag, 0, sizeof(s_mvc_tag));
+            s_mvc_gen = 1;
+        }
+    }
+#endif
     zsf = (s16)pc_gte.ctrl[quad ? 30 : 29];
     len = (quad ? 9u : 7u) << PSX_TAG_LEN_SHIFT;
     while (n != 0) {
@@ -40,11 +62,24 @@ static __attribute__((noinline)) int nds_native_mesh(void *mesh, u32 *ot, u32 *v
         u32 sum = 0;
         n--;
         for (u32 k = 0; k < nv; k++) {
-            const SVECTOR *v = &vertex[(c >> (8u * k)) & 0xFFu];
+            u32 vi = (c >> (8u * k)) & 0xFFu;
+#if NDS_MESH_VCACHE
+            if (s_mvc_tag[vi] != s_mvc_gen) {
+                const SVECTOR *v = &vertex[vi];
+                s32 x = v->vx, y = v->vy, z = v->vz;
+                s_mvc[vi][0] = ((m[0] * x + m[1] * y + m[2] * z) >> 12) + m[9];
+                s_mvc[vi][1] = ((m[3] * x + m[4] * y + m[5] * z) >> 12) + m[10];
+                s_mvc[vi][2] = ((m[6] * x + m[7] * y + m[8] * z) >> 12) + m[11];
+                s_mvc_tag[vi] = s_mvc_gen;
+            }
+            e[k][0] = s_mvc[vi][0]; e[k][1] = s_mvc[vi][1]; e[k][2] = s_mvc[vi][2];
+#else
+            const SVECTOR *v = &vertex[vi];
             s32 x = v->vx, y = v->vy, z = v->vz;
             e[k][0] = ((m[0] * x + m[1] * y + m[2] * z) >> 12) + m[9];
             e[k][1] = ((m[3] * x + m[4] * y + m[5] * z) >> 12) + m[10];
             e[k][2] = ((m[6] * x + m[7] * y + m[8] * z) >> 12) + m[11];
+#endif
             sum += e[k][2] < 0 ? 0u : (e[k][2] > 0xFFFF ? 0xFFFFu : (u32)e[k][2]);
         }
         {
