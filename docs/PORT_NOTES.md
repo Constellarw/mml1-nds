@@ -424,3 +424,23 @@ Frame-time log, t 60-340 s (vb = vblanks between swaps, miss = frame longer than
 
 The paced builds show fewer, even frames: the corridor sits at exactly 4 vb for 90 % of frames (24 % before). Captured
 clip (fixed 4): images held 2 capture frames (4 vb) 519 times against 33 single ones (unpaced: 445 vs 242).
+
+## 2026-12-17 midday: DSi mode (133 MHz) measurement (branch wip/dsi-mode)
+
+- Every build's header is already DSi-enhanced (unit code 0x02, still boots on DS flashcards) and main() already calls
+  setCpuClock(true) when isDSiMode(), so the release ROM runs its ARM9 at 133 MHz when a DSi launches it in DSi mode
+  (TWiLight Menu++ from the console SD). NDS_DSI_MODE=1 only adds a boot log / console line with the mode and clock.
+  The 16 MB RAM is not used for bigger caches yet (only the SPU page budget is lifted in DSi mode).
+- melonDS DSi mode needs a DSi BIOS9i/BIOS7i, DSi firmware and a NAND dump; none are on the box, so a real DSi-mode
+  boot was not possible. Stand-in: melonDS 1.1 built from source with tools/melonds-1.1-ds-arm9-fast.patch
+  (MELONDS_DS_ARM9_FAST=1 sets ARM9ClockShift 2 in DS mode, the value melonDS's own DSi mode uses after SCFG_CLK bit 0):
+  ARM9 core and cache at 133 MHz, bus/RAM/GX timings unchanged, 4 MB RAM. Without the variable the patched build gives
+  the stock numbers (corridor 14.13 fps / 9.6 % > 4 vb, identical to the release figures).
+- Results (debug HUD + autopilot build of 2d6c47f + this switch, adaptive IRQ cadence, ft.txt from 60 s):
+
+| route | clock | mean fps | worst 1 % | > 4 vb | at 2 vb | at 3 vb | at 4 vb |
+|---|---|---|---|---|---|---|---|
+| corridor | 67 MHz (release) | 14.1 | 10 vb | 9.6 % | 0 % | 0 % | 90.4 % |
+| corridor | 133 MHz | 17.5 | 6 vb | 3.1 % | 0 % | 63.0 % | 33.9 % |
+| long route | 67 MHz (release) | 13.5 | 11 vb | 17.5 % | | | |
+| long route | 133 MHz | 17.0 | 7 vb | 3.2 % | 0 % | 54.4 % | 42.4 % |
