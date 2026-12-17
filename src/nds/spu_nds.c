@@ -12,6 +12,7 @@
  * clock and is played at 22,050 Hz on two channels through a jitter ring.
  */
 #include <nds.h>
+#include <nds/fifomessages.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -722,6 +723,29 @@ static void voice_prefetch(Voice *v) {
     }
 }
 
+#ifndef NDS_SND_ASYNC
+#define NDS_SND_ASYNC 1
+#endif
+#if NDS_SND_ASYNC
+/* soundPlaySampleChannel waits for the ARM7's reply (fifoWaitValue32): in the corridor's 10-16 vblank frames 57 % of the
+ * samples were that wait. Key-on sends the same FIFO message without waiting; the replies (channel numbers, not needed:
+ * the channel is chosen here) are dropped later from the main loop. */
+static void play_async(int ch, const void *data, u32 bytes, u16 freq) {
+    FifoMessage msg;
+    while (fifoCheckValue32(FIFO_SOUND)) (void)fifoGetValue32(FIFO_SOUND);
+    msg.type = SOUND_PLAY_MESSAGE;
+    msg.SoundPlay.data = data;
+    msg.SoundPlay.dataSize = bytes >> 2;
+    msg.SoundPlay.loopPoint = 0;
+    msg.SoundPlay.freq = freq;
+    msg.SoundPlay.volume = 0;
+    msg.SoundPlay.pan = 64;
+    msg.SoundPlay.loop = true;
+    msg.SoundPlay.format = SoundFormat_16Bit;
+    msg.SoundPlay.channel = (s8)ch;
+    fifoSendDatamsg(FIFO_SOUND, sizeof(msg), (u8 *)&msg);
+}
+#endif
 void pc_spu_key_on(u32 mask) {
     spu_init();
     for (int i = 0; i < PC_SPU_VOICES; i++) {
@@ -739,7 +763,11 @@ void pc_spu_key_on(u32 mask) {
             leaveCriticalSection(ime);
             if (c >= 0) {
                 /* the FIFO call waits on the ARM7: interrupts on. The tick ignores the voice until ch is set. */
+#if NDS_SND_ASYNC
+                play_async(c, s_ring[c], RING * 2u, (u16)s_v[i].rate);
+#else
                 soundPlaySampleChannel(c, s_ring[c], SoundFormat_16Bit, RING * 2u, (u16)s_v[i].rate, 0, 64, true, 0);
+#endif
                 ime = enterCriticalSection();
                 if (s_ch_owner[c] == i) {
                     s_v[i].ch = (s8)c;
