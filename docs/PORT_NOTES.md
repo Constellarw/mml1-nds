@@ -542,3 +542,18 @@ Adaptive (release default): corridor 17.1 / 5 / 2.6% (p13), long 16.6 / 6 / 5.5%
   - c2 (h17 + cull first): long 22.3/6/5.0%/6.
 - Verdict: no real win. i1 gains +0.1 fps but has more long-route spikes, and cull-first is noise. Defaults left unchanged; the release zip (rN15, 14:34) was not replaced.
 - ntex_bind already returns early on a last-bind or per-frame bind-cache hit; nothing obvious left there.
+
+## Round 2026-12-17 15:25 BRT: per-face work in nds_native_face / nds_native_entry
+
+- Mapped the spike-profile samples (sp3-L) to individual instructions (tools on the box: /workspace/mml1-work/profasm.py and proflines.py).
+  - nds_native_face: the largest single cluster (~30 of 158 samples) is the per-face 16-word MTX_LOAD_4x4 store loop. The samples land on the load right after each FIFO store, which looks like write-buffer stalls on the GX port. Another ~20 samples sit after the VTX_16 stores. The face's own ALU work (uv min/max, colours, ntex_bind cache hit) is small.
+  - nds_native_entry: the hot spot is the 4-corner 3x3 transform (36 MLA per face, with register spills to the stack), which the culling and depth decisions need. The 64-bit NCLIP triple product is a smaller share.
+- Diagnostic builds (do not draw correctly; switches NDS_DIAG_NOMTX / NDS_DIAG_NOGX, off by default), no pacing:
+  - d1, no per-face matrix load: long 23.1 / 6 / 4.7% (h17 22.2 / 6 / 5.0%).
+  - d2, no GX writes at all for native faces: long 23.0 / 6 / 4.7%; forest 18.4 / 5 / 3.4% (h17 16.3 / 5 / 4.2%; the 4 vb frames mostly become 3 vb).
+  - These are upper bounds: the per-face GX submission (mostly the 4x4 matrix that carries the painter depth zp) is worth up to ~0.9 fps on the long route and ~2 fps in the forest.
+- Why it is not a quick fix: the depth that gives painter order must be constant over the face (z/w = zp). That needs zp in a matrix for every face. Translation (MTX_TRANS) adds a constant, not a multiple of w. MTX_SCALE needs a restore (36 + 22 GE cycles, tried as NDS_FACE_SCALE: worse). Identity + scale on the projection matrix is about 43 GE cycles against 34 for the load. Sharing zp between faces would flip draw order inside an OT bucket (the DS has no LEQUAL test).
+- No change kept this round; the release zip (rN15, 14:34) was not replaced.
+- Realistic remaining >1 fps work (multi-round, visual-risk):
+  - (a) Write all GX commands into the RAM queue and drain it by DMA in GXFIFO mode (CPU code in ITCM / DTCM keeps running), so the CPU no longer pays the I/O store stalls.
+  - (b) Submit native faces front to back with one depth and the camera matrix loaded once per key, which drops the per-face matrix. This needs reordering the walk and separate handling of translucent polygons.

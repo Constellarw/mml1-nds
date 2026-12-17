@@ -579,7 +579,13 @@ void nds_native_face(const u32 *w) {
         *(vu32 *)0x0400046Cu = 4096u; *(vu32 *)0x0400046Cu = 4096u; *(vu32 *)0x0400046Cu = (u32)(s32)zp;
     }
 #else
+#ifdef NDS_DIAG_NOGX
+    /* diagnostic only (draws no map faces): the cost of the GX writes */
+    s_nds_stats.poly_submitted++; g_native_faces++; return;
+#endif
+#ifndef NDS_DIAG_NOMTX
     native_load_matrix(m16);
+#endif
 #endif
     s_native_mv = 1;
     glPolyFmt(poly_alpha | POLY_CULL_NONE | POLY_ID(is_semi ? 1 : 0) | POLY_DEPTH_TEST_LESS | POLY_MODULATION);
