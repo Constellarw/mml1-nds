@@ -1075,6 +1075,21 @@ void nds_gpu_begin_frame(void) {
     s_frame_dirty = 0;
 }
 
+#ifndef NDS_PACE
+#define NDS_PACE 0
+#endif
+#if defined(MML1_DEBUG_HUD) && defined(MML1_AUTOPILOT)
+extern u32 g_skipped_frames;
+u32 g_ft_hist[32], g_ft_log[128][4], g_ft_n;
+#include <stdio.h>
+void nds_ft_dump(const char *path) {
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    for (int i = 0; i < 32; i++) if (g_ft_hist[i]) fprintf(f, "H %d %u\n", i, (unsigned)g_ft_hist[i]);
+    for (u32 i = 0; i < g_ft_n; i++) fprintf(f, "L %u %u %u %u\n", (unsigned)g_ft_log[i][0], (unsigned)g_ft_log[i][1], (unsigned)g_ft_log[i][2], (unsigned)g_ft_log[i][3]);
+    fclose(f);
+}
+#endif
 void nds_gpu_end_frame(void) {
     if (!s_in_frame) {
         return;
@@ -1103,6 +1118,32 @@ void nds_gpu_end_frame(void) {
 #endif
 #ifdef NDS_SPIN_TEST
     { for (volatile int i = 0; i < NDS_SPIN_TEST; i++) { } }   /* threshold experiment: a fixed CPU cost per frame */
+#endif
+#if defined(MML1_DEBUG_HUD) && defined(MML1_AUTOPILOT)
+    {
+        /* frame-time log: vblanks between swaps (as the viewer sees them), from 60 s on; long ones listed */
+        extern u32 nds_real_vblanks(void);
+        static u32 s_ft_prev;
+        u32 vb = nds_real_vblanks(), dt = vb - s_ft_prev;
+        s_ft_prev = vb;
+        if (vb >= 3600u && dt < 600u) {
+            g_ft_hist[dt < 31u ? dt : 31u]++;
+            if (dt >= 6u && g_ft_n < 128u) { g_ft_log[g_ft_n][0] = vb; g_ft_log[g_ft_n][1] = dt; g_ft_log[g_ft_n][2] = s_nds_stats.poly_submitted; g_ft_log[g_ft_n][3] = g_skipped_frames; g_ft_n++; }
+        }
+    }
+#endif
+#if NDS_PACE
+    {
+        /* even pacing: at least NDS_PACE vblanks between swaps (GX swaps at the vblank after the flush), so a fast frame
+         * right after a slow one does not show for a single vblank (bursty motion) */
+        extern u32 nds_real_vblanks(void);
+        static u32 s_last_flush_vb;
+        u32 vb = nds_real_vblanks();
+        if (vb - s_last_flush_vb < (u32)NDS_PACE) {
+            while ((vb = nds_real_vblanks()) - s_last_flush_vb < (u32)NDS_PACE - 1u) swiWaitForVBlank();
+        }
+        s_last_flush_vb = vb + 1u;
+    }
 #endif
     { ST_BEGIN();
     glFlush(0);
