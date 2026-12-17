@@ -526,3 +526,19 @@ Adaptive (release default): corridor 17.1 / 5 / 2.6% (p13), long 16.6 / 6 / 5.5%
   - forest h15 16.3/5/3.0%; h16 16.3/5/3.9%; h17 16.3/5/4.2%.
 - Verdict: marginal. Long route +0.2 fps with fewer spikes; forest fps unchanged and slightly more 5 vb frames. Not a clear win over h15, so the release zip (rN15, 14:34) was NOT replaced. Both switches stay on in the branch (neutral to slightly positive).
 - Still open: ntex_bind and nds_native_face/entry inner loops. ITCM has only ~1.1 KB free, so entry (3.2 KB) does not fit.
+
+## Round 2026-12-17 15:09 BRT: ITCM audit, nds_native_entry
+
+- ITCM (31644 / 32768 bytes) holds: gpu_soft_gp0 10.3 KB (only 0.4% of the slow-frame samples), nds_native_face 3.1 KB, ntex_bind 3.4 KB, rtpt_sf1 2.9 KB, rtps_vertex 2.0 KB, mvmva_core 1.9 KB, sprite_aa_pass 1.8 KB, pc_gte_cmd 1.7 KB, rtps_sf1 1.2 KB, small GTE helpers, walk_ot, ps1_to_host and the libnds IRQ/cothread code.
+- New switches (defaults unchanged):
+  - NDS_GP0_ITCM=0: gpu_soft_gp0 moves to main RAM.
+  - NDS_AA_ITCM=0: sprite_aa_pass moves to main RAM.
+  - NDS_ENTRY_ITCM=1: nds_native_entry goes into ITCM. It fits once gp0 is out (ITCM end 0x01ff5fb4).
+  - NDS_ENTRY_CULL_FIRST=1: the 32-bit off-screen test runs before the 64-bit NCLIP determinant. Both tests only cull, so the drawn faces are the same.
+- A/B, no pacing (fps / p99 / >4 vb / frames >=8 vb; forest without the last column):
+  - h17 (baseline): long 22.2/6/5.0%/3; forest 16.3/5/4.2%.
+  - i1 (gp0 out + entry in ITCM): long 22.3/6/4.6%/11 (same with NDS_LAYOUT_PAD=48); forest 16.4/5/3.6%.
+  - i2 (i1 + cull first): long 21.4/6/5.4%/18; forest 16.3/5/4.0%.
+  - c2 (h17 + cull first): long 22.3/6/5.0%/6.
+- Verdict: no real win. i1 gains +0.1 fps but has more long-route spikes, and cull-first is noise. Defaults left unchanged; the release zip (rN15, 14:34) was not replaced.
+- ntex_bind already returns early on a last-bind or per-frame bind-cache hit; nothing obvious left there.
