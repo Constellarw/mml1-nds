@@ -412,7 +412,10 @@ static void native_load_matrix(const s32 *m16) {
 #if NDS_FACE_ALIGN
 __attribute__((aligned(NDS_FACE_ALIGN)))
 #endif
-#ifdef NDS_FACE_ITCM
+#ifndef NDS_FACE_ITCM
+#define NDS_FACE_ITCM 1   /* in ITCM: +0.3 fps corridor / long route in the A/B (2026-12-17) */
+#endif
+#if NDS_FACE_ITCM
 ITCM_CODE
 #endif
 void nds_native_face(const u32 *w) {

@@ -93,7 +93,7 @@ extern u32 g_xa_starves;
 #define NDS_XA_LOAD_CATCHUP 1
 #endif
 #ifndef NDS_XA_CATCHUP_CAP
-#define NDS_XA_CATCHUP_CAP 10u   /* vblanks the clock may jump per call while CD audio streams */
+#define NDS_XA_CATCHUP_CAP 4u   /* vblanks the clock may jump per call while CD audio streams (10 read 27-28 sectors in one dialogue frame; 4 halves that, no underruns) */
 #endif
 static int s_in_catchup;
 static void on_game_vblank(u32 vblank) {
