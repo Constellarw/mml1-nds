@@ -8,7 +8,7 @@ static int s_l2_held;
 static int s_r2_held;
 static u16 s_script_mask;   /* autopilot builds: the press script's buttons, ORed in */
 #ifndef NDS_LOCK_SELECT
-#define NDS_LOCK_SELECT 1   /* SELECT+R (hold) = R2 lock-on, SELECT+L = L2; SELECT alone reaches the game on release */
+#define NDS_LOCK_SELECT 0   /* 1: SELECT+R (hold) = R2 lock-on, SELECT+L = L2 (off: SELECT as before, lock-on on the touch screen) */
 #endif
 #if NDS_LOCK_SELECT
 static u8 s_sel_down, s_sel_combo, s_sel_pulse;

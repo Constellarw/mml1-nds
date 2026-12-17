@@ -362,9 +362,8 @@ translucent. Still open: a hardware-only difference (needs the busy-ruin save an
 
 ### Lock-on
 
-PS1 R2 (lock-on, hold) was only on the touch screen. L/R are L1/R1 (turn), so plain R cannot take it. New mapping
-(NDS_LOCK_SELECT, default 1): SELECT+R = R2, SELECT+L = L2; SELECT alone reaches the game as a 4-poll pulse on release when
-no combo (L, R or B) was used. Touch halves still give L2/R2. melonDS: SELECT+R held changes the camera like the touch R2.
+Lock-on (PS1 R2, hold) stays on the touch screen (right half = R2, left half = L2). A SELECT+R/L mapping exists behind
+NDS_LOCK_SELECT (default 0, off: the owner did not want it); with it off SELECT behaves as before.
 
 ### Not done this session
 CPU work on the software transform / draw translation (A/B runs take 7 min and the corridor rate jumps between layout

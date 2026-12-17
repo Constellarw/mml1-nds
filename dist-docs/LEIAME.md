@@ -58,10 +58,8 @@ pasta do `mml1_ds.pak`/`MML.bin`.
 | A | Círculo | arma especial / cancelar |
 | X | Triângulo | ação / falar / menus |
 | L / R | L1 / R1 | girar para os lados |
-| SELECT + R (segurar) | R2 | travar a mira (lock-on: anda de lado em vez de girar) |
-| SELECT + L | L2 | |
-| SELECT sozinho (apertar e soltar) | SELECT | |
-| Tocar a metade direita / esquerda da tela de toque (alternativa) | R2 / L2 | mesmo que SELECT+R / SELECT+L |
+| Tocar a metade direita da tela de toque (segurar) | R2 | travar a mira (lock-on: anda de lado em vez de girar) |
+| Tocar a metade esquerda da tela de toque | L2 | |
 | START | START | menu / pausar |
 | SELECT | SELECT | |
 | SELECT + B | | mostra/oculta estatísticas (FPS, memória) na tela inferior |
