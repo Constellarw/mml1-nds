@@ -394,3 +394,33 @@ states, so no change could be judged in the time), Support Car heap vs the 40K f
 - Corridor spikes: frames of exactly 10 or 16 vblanks in clusters every ~25 s (81-84 s, 105-108 s, 130-132 s) with
   ~427 polygons, each uploading 12 textures. Next: find why the texture cache re-uploads those 12 textures (the
   double-buffered cache or a pool eviction at that view) and spread or avoid the uploads.
+
+## 2026-12-17 midday: IRQ swap cadence, spike sources, first CPU wins
+
+- NDS_PACE_IRQ (default 3, adaptive 2-4): the frame's SWAP_BUFFERS is written from the vblank IRQ on the cadence; the CPU
+  goes straight on with the next frame into the GX RAM queue (6144 words), and texture uploads into the half still on
+  screen wait for the real swap. Cadence steps up when 2 of the last 8 frames were late (NDS_PACE_UP) and down after 45
+  frames in a row a whole vblank early (NDS_PACE_DOWN). UP 3 / DOWN 20 was tried: long route better (14.0 fps, 16.1 %
+  misses), corridor worse (11.3 % misses); kept 2/45.
+- The "12 texture uploads" of the long corridor frames were palette uploads, and every frame had them: the game
+  re-sends its CLUTs by LoadImage each frame, which bumped the region generation and re-uploaded the palettes. LoadImage
+  now copies 32-bit and bumps the region only when a texel changed (3 palette uploads per frame left). The corridor's
+  10/16-vblank frame clusters remain (not uploads, not CD, not swap waits); long-route spikes at ~133 s read 27-28 CD
+  sectors in a frame (XA during speech).
+- Profile (corridor, 6 s at 1 kHz, before these changes): nds_native_face 13.8 %, idle wait 10.1 %, ntex_bind 6.1 %,
+  nds_native_mesh 6.1 %, mvmva_core 5.8 %, nds_native_entry 5.8 %, ntex_load_feed 4.0 %, OT walk 2.7 %, tile 2.5 %,
+  __udivmoddi4 1.1 % (real_vblanks' 64-bit division, now incremental).
+
+Frame-time log, t 60-340 s (vb = vblanks between swaps, miss = frame longer than the cadence target of 4 vb):
+
+| route | build | mean | worst 1 % | > 4 vb |
+|---|---|---|---|---|
+| corridor | no pacing (11:20 release) | 3.75 vb (16.0 fps) | 10 | 19.7 % |
+| corridor | adaptive IRQ cadence + LoadImage/vblank opts | 4.24 vb (14.1 fps) | 10 | 9.6 % |
+| forest | no pacing | 3.88 vb (15.4 fps) | 6 | 6.9 % |
+| forest | adaptive + opts | 3.94 vb (15.2 fps) | 4 | 0.1 % |
+| long route | no pacing | 3.69 vb (16.2 fps) | 11 | 20.9 % |
+| long route | adaptive + opts | 4.45 vb (13.5 fps) | 11 | 17.5 % |
+
+The paced builds show fewer, even frames: the corridor sits at exactly 4 vb for 90 % of frames (24 % before). Captured
+clip (fixed 4): images held 2 capture frames (4 vb) 519 times against 33 single ones (unpaced: 445 vs 242).
