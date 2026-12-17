@@ -1137,12 +1137,24 @@ static void nds_gpu_walk_done(void) {
     }
 }
 
+/* set by skip_this_walk: this flip's ordering table was walked without drawing */
+static int s_skip_pending;
+
 void nds_gpu_present(void) {
     int early = s_early_flushed;
     s_early_flushed = 0;
     s_walks_prev_flip = s_walks_this_flip;
     s_walks_this_flip = 0;
     if (s_early_off != 0u) s_early_off--;
+    if (s_skip_pending) {
+        /* a skipped frame: the game's full-screen clear (outside the ordering table) still marks the frame dirty, and
+         * flushing it showed an empty 3D scene (a black frame) for one flip. Keep showing the last scene instead. */
+        s_skip_pending = 0;
+        if (s_nds_stats.poly_submitted == 0u) {
+            s_frame_dirty = 0;
+            return;
+        }
+    }
     if (!s_in_frame || !s_frame_dirty) {
         return;
     }
@@ -1731,7 +1743,7 @@ static __attribute__((noinline)) int skip_this_walk(void) {
     s_prev_vb = vb;
     if (s_walks_this_flip == 1u && !s_skipped_prev && dt > (u32)NDS_SKIP_BEHIND && dt < 60u) skip = 1;
     s_skipped_prev = skip;
-    if (skip) g_skipped_frames++;
+    if (skip) { g_skipped_frames++; s_skip_pending = 1; }
     return skip;
 }
 #endif
