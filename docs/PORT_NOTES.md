@@ -491,3 +491,26 @@ Measured with NDS_PACE_IRQ=0 (continuous frame times, 60-340 s), autopilot HUD b
 - Test scripts (mml1-work/run_mel3.sh, vrec.sh): unique display number via a lock dir, the config restored and melonDS
   restarted (up to 4 tries) when it dies at start (toml::serialization_error). Never edit them while runs are
   going: bash reads scripts as it runs, and an edit broke three runs.
+
+## XA interleave prediction, clock lines (2026-12-17, 14:10-14:55 BRT)
+
+- NDS_XA_PREDICT (default 1, cd_nds.c): once two sectors of the playing stream's (file, channel) were read exactly
+  'stride' LBAs apart, the LBAs between the last one and the next are not read from the SD at all; only the header /
+  subheader bytes the drive's filter looks at are written (same file, another channel, audio + real-time). Any LBA off
+  the pattern (a seek) drops the stride and the next sectors are read and learned again. Verify build
+  (NDS_XA_PREDICT_VERIFY, reads them anyway): 852 predictions on the long route, 0 wrong. 804 sectors skipped per long
+  route run, 0 XA starves.
+- pc_clock_lines (VSync(1), ~22 calls per frame) wrapped (src/nds/clock_lines_nds.c): the same floor(now * 263 / 150)
+  carried incrementally with 32-bit arithmetic instead of a 64-bit division per call.
+- mvmva_core / palette uploads: not changed. In the long route's >= 7 vb frames the profile is now render-bound
+  (nds_native_entry 11.5%, nds_native_face 11.5%, ntex_bind 6.2%, memcpy 6.1%, mvmva_core 3.0%).
+- Reused build dirs keep their old rules.mk (source list): a new src/nds/*.c is missing there and the link fails.
+  Use a fresh BUILD dir after adding a source file.
+
+| build (no pacing) | long route fps / p99 / >4vb / <=3vb / frames >= 8 vb | forest |
+|---|---|---|
+| h13 (= 13:59 release) | 21.9 / 6 / 5.7% / 82.8% / 13 | 16.2 / 6 / 5.7% / 31.7% |
+| h14 XA prediction | 22.1 / 6 / 5.1% / 83.3% / 6 | 16.3 / 5 / 4.2% / 29.9% |
+| h15 + clock lines | 22.0 / 6 / 5.3% / 82.6% / 6 | 16.3 / 5 / 3.0% / 28.1% |
+
+Adaptive (release default): corridor 17.1 / 5 / 2.6% (p13), long 16.6 / 6 / 5.5%, forest 15.3 / 4 / 0.1% (p15).
