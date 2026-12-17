@@ -412,6 +412,9 @@ static void native_load_matrix(const s32 *m16) {
 #if NDS_FACE_ALIGN
 __attribute__((aligned(NDS_FACE_ALIGN)))
 #endif
+#ifdef NDS_FACE_ITCM
+ITCM_CODE
+#endif
 void nds_native_face(const u32 *w) {
     u32 w0 = w[0];
     u32 mi = (w0 >> 22) & 63u;

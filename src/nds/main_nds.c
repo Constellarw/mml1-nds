@@ -92,6 +92,9 @@ extern u32 g_xa_starves;
 #ifndef NDS_XA_LOAD_CATCHUP
 #define NDS_XA_LOAD_CATCHUP 1
 #endif
+#ifndef NDS_XA_CATCHUP_CAP
+#define NDS_XA_CATCHUP_CAP 10u   /* vblanks the clock may jump per call while CD audio streams */
+#endif
 static int s_in_catchup;
 static void on_game_vblank(u32 vblank) {
     static u32 s_vb_count = 0;
@@ -128,7 +131,7 @@ static void on_game_vblank(u32 vblank) {
              * of the work, about half of real time on the DS): move it on to real time from here, so the drive keeps
              * delivering the stream's sectors (the 23-25 s underruns after the title) */
             u32 d = real - s_virt_vb - 1u;
-            if (d > 10u) d = 10u;
+            if (d > NDS_XA_CATCHUP_CAP) d = NDS_XA_CATCHUP_CAP;
             s_in_catchup = 1;
             pc_clock_advance(d * PC_CLOCK_VBLANK_TICKS);
             s_in_catchup = 0;

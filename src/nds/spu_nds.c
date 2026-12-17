@@ -494,8 +494,14 @@ static inline u32 hw_period(u32 rate) {
 static void advance(Voice *v, u32 dt) {
     u32 per = hw_period(v->rate);
     u64 t = (u64)dt + v->rrem;
-    v->rpos += (u32)(t / per);
-    v->rrem = (u32)(t % per);
+    if (t < 0x80000000u) {   /* 32-bit division: the 64-bit one was 1 % of the CPU profile from this tick */
+        u32 q = (u32)t / per;
+        v->rpos += q;
+        v->rrem = (u32)t - q * per;
+    } else {
+        v->rpos += (u32)(t / per);
+        v->rrem = (u32)(t % per);
+    }
 }
 
 static void spu_tick(void) {
@@ -504,7 +510,7 @@ static void spu_tick(void) {
 #endif
     u32 now = cpuGetTiming();
     u32 dt = now - s_last_clk;
-    u32 n44 = (u32)(((u64)dt * 44100u) / CLK);
+    u32 n44 = dt < 97000u ? (dt * 44100u) / CLK : (u32)(((u64)dt * 44100u) / CLK);
     s_last_clk = now;
     for (int i = 0; i < PC_SPU_VOICES; i++) {
         Voice *v = &s_v[i];
@@ -535,8 +541,14 @@ static void spu_tick(void) {
     if (s_xa_on) {
         u32 per = hw_period(s_xa_rate);
         u64 t = (u64)dt + s_xa_rrem;
-        s_xa_r += (u32)(t / per);
-        s_xa_rrem = (u32)(t % per);
+        if (t < 0x80000000u) {
+            u32 q = (u32)t / per;
+            s_xa_r += q;
+            s_xa_rrem = (u32)t - q * per;
+        } else {
+            s_xa_r += (u32)(t / per);
+            s_xa_rrem = (u32)(t % per);
+        }
         s_xa_idle++;
         if ((s32)(s_xa_w - s_xa_r) < 256) {
             /* starving: pad with silence so the loop does not replay old audio */
