@@ -449,3 +449,24 @@ Measured with NDS_PACE_IRQ=0 (continuous frame times, 60-340 s), autopilot HUD b
   that samples only frames over 6 vb would name it.
 - The forest ks_load timing broke in the h2b/h5 forest runs (corridor-like histograms): forest numbers of this round
   are not comparable with h0-F.
+
+## Spike profiler and the sound key-on wait (2026-12-17, 12:44-13:29 BRT)
+
+- MML1_PROF_SPIKE=<vb> (with MML1_PROF=<start vb>, MML1_PROF_END=<vb>): the 1 kHz PC sampler keeps only the samples
+  of frames that took at least <vb> vblanks. ft.txt L lines now also carry per-frame virtual vblanks, idle wait (1/16
+  vb), logic ticks and VSync calls.
+- Corridor frames >= 9 vb: 57% CP15_WaitForInterrupt, plus pc_spu_key_on and cpsrEnableInterrupts, while the frame
+  had only 2 virtual vblanks and no idle wait in the clock pacing. The wait was soundPlaySampleChannel, which blocks
+  in fifoWaitValue32 until the ARM7 replies; at the route's sound events that took 10-16 vblanks.
+- Fix (NDS_SND_ASYNC, default 1): key-on sends the same SOUND_PLAY_MESSAGE with fifoSendDatamsg and does not wait;
+  stale replies are dropped before the next send. 0 XA starves.
+- Player mesh eye-space vertex cache (NDS_MESH_VCACHE, default 1): neutral alone (h7: corridor -0.2, long +0.2 fps).
+
+| build (NDS_PACE_IRQ=0) | corridor fps / p99 / >4vb / <=3vb | long route | forest |
+|---|---|---|---|
+| h5 (12:29 release) | 16.9 / 10 / 16.8% / 67.0% | 16.9 / 10 / 20.8% / 61.8% | 16.2 / 6 / 5.6% / 31.2% |
+| h8 async key-on + vcache | 18.9 / 6 / 5.5% / 75.1% | 22.0 / 6 / 5.6% / 83.1% | 16.3 / 6 / 5.5% / 33.1% |
+
+- Forest runs: the earlier 'broken' forest runs were launched with AP=ctl.press (the autopilot started a new game)
+  or melonDS died at start (toml serialization error). ks_load.txt works unchanged when launched without AP and at
+  most 3 instances.
