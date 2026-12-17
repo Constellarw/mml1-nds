@@ -6,7 +6,7 @@
 extern s32 D_80098550;
 
 #ifndef NDS_MESH_VCACHE
-#define NDS_MESH_VCACHE 1
+#define NDS_MESH_VCACHE 0   /* A/B 2026-12-17: on 18.9 fps / 5.5% >4vb corridor, off 20.2 / 3.7%; long route equal */
 #endif
 #if NDS_MESH_VCACHE
 /* eye-space corners of the current vertex table, shared by the faces (and the tri / quad calls) that index them: valid

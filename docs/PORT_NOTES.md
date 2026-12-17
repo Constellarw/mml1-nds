@@ -470,3 +470,6 @@ Measured with NDS_PACE_IRQ=0 (continuous frame times, 60-340 s), autopilot HUD b
 - Forest runs: the earlier 'broken' forest runs were launched with AP=ctl.press (the autopilot started a new game)
   or melonDS died at start (toml serialization error). ks_load.txt works unchanged when launched without AP and at
   most 3 instances.
+- Follow-up A/B on top of h8: NDS_MESH_VCACHE=0 gives corridor 20.2 fps / p99 5 / 3.7% >4vb / 84.1% <=3vb, long route
+  21.9 / 6 / 5.7% / 81.9% (equal). The cache is now off by default.
+- Presented cadence with the adaptive IRQ pacing (p8, corridor): 17.4 fps, p99 5 vb, 2.6% >4vb, 57% of swaps at 3 vb.
