@@ -42,6 +42,12 @@ static void nm_screen(const s32 *e, s16 *sxy) {
     sxy[1] = (s16)nm_clamp((s32)(((s64)iy * q + (s32)pc_gte.ctrl[25]) >> 16), -0x400, 0x3FF);
 }
 
+#ifndef NDS_ENTRY_ITCM
+#define NDS_ENTRY_ITCM 0
+#endif
+#if NDS_ENTRY_ITCM
+__attribute__((section(".itcm.text.nds_native_entry")))
+#endif
 static __attribute__((noinline)) int nds_native_entry(u8 *pair, int mode) {
     QuadWork *wk = SPAD(0x100);
     u32 w1 = ((u32 *)pair)[1];
@@ -117,29 +123,13 @@ static __attribute__((noinline)) int nds_native_entry(u8 *pair, int mode) {
             e[k][2] = ((m[6] * x + m[7] * y + m[8] * zz) >> 12) + m[11];
             z[k] = nm_clamp(e[k][2], 0, 0xFFFF);
         }
-        {
-            /* the sign of NCLIP: which side of the face's plane the eye is on (the triple product of corners 0..2) */
-            s64 cx = (s64)e[1][1] * e[2][2] - (s64)e[1][2] * e[2][1];
-            s64 cy = (s64)e[1][2] * e[2][0] - (s64)e[1][0] * e[2][2];
-            s64 cz = (s64)e[1][0] * e[2][1] - (s64)e[1][1] * e[2][0];
-            s64 det = cx * e[0][0] + cy * e[0][1] + cz * e[0][2];
-            opz = det > 0 ? 1 : (det < 0 ? -1 : 0);
-        }
+#ifndef NDS_ENTRY_CULL_FIRST
+#define NDS_ENTRY_CULL_FIRST 0
+#endif
+#if NDS_ENTRY_CULL_FIRST
+        /* the off-screen test first (32-bit, culls many faces), then the 64-bit NCLIP sign; both only cull, so the order
+         * does not change which faces are drawn */
         SW(0x14C) = fl;
-        if (mode == 2) {
-            if (opz == 0) {
-                goto cull;
-            }
-            if (opz < 0 && FL_BIT(fl, 30)) {
-                opz = 1;
-            }
-        } else if (opz <= 0) {
-            /* modes 0 / 3: a back (or edge-on) face only when two-sided, then drawn as a front face */
-            if (!FL_BIT(fl, 30)) {
-                goto cull;
-            }
-            opz = 1;
-        }
         /* off screen: every corner beyond the same edge (corners behind the eye count as beyond none) */
         {
             int out_l = 1, out_r = 1, out_t = 1, out_b = 1, behind = 1;
@@ -163,6 +153,55 @@ static __attribute__((noinline)) int nds_native_entry(u8 *pair, int mode) {
                 goto cull;
             }
         }
+#endif
+        {
+            /* the sign of NCLIP: which side of the face's plane the eye is on (the triple product of corners 0..2) */
+            s64 cx = (s64)e[1][1] * e[2][2] - (s64)e[1][2] * e[2][1];
+            s64 cy = (s64)e[1][2] * e[2][0] - (s64)e[1][0] * e[2][2];
+            s64 cz = (s64)e[1][0] * e[2][1] - (s64)e[1][1] * e[2][0];
+            s64 det = cx * e[0][0] + cy * e[0][1] + cz * e[0][2];
+            opz = det > 0 ? 1 : (det < 0 ? -1 : 0);
+        }
+        SW(0x14C) = fl;
+        if (mode == 2) {
+            if (opz == 0) {
+                goto cull;
+            }
+            if (opz < 0 && FL_BIT(fl, 30)) {
+                opz = 1;
+            }
+        } else if (opz <= 0) {
+            /* modes 0 / 3: a back (or edge-on) face only when two-sided, then drawn as a front face */
+            if (!FL_BIT(fl, 30)) {
+                goto cull;
+            }
+            opz = 1;
+        }
+#if !NDS_ENTRY_CULL_FIRST
+        /* off screen: every corner beyond the same edge (corners behind the eye count as beyond none) */
+        {
+            int out_l = 1, out_r = 1, out_t = 1, out_b = 1, behind = 1;
+            for (int k = 0; k < 4; k++) {
+                s32 ez = e[k][2];
+                if (ez <= 0) {
+                    out_l = out_r = out_t = out_b = 0;
+                    continue;
+                }
+                behind = 0;
+                {
+                    s32 px = hh * e[k][0] + ofx * ez;
+                    s32 py = hh * e[k][1] + ofy * ez;
+                    if (px >= 0) out_l = 0;
+                    if (px < 0x140 * ez) out_r = 0;
+                    if (py >= 0) out_t = 0;
+                    if (py < 0xF0 * ez) out_b = 0;
+                }
+            }
+            if (behind || out_l || out_r || out_t || out_b) {
+                goto cull;
+            }
+        }
+#endif
         code = (fl & 0x2FFFFFF) | 0x2C000000;
         if (z[0] < z[1]) { n2 = z[0]; f2 = z[1]; } else { n2 = z[1]; f2 = z[0]; }
         if (z[2] < z[3]) { near = z[2]; far = z[3]; } else { near = z[3]; far = z[2]; }

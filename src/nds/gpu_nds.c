@@ -786,7 +786,15 @@ __attribute__((used)) u32 g_data_pad[NDS_DATA_PAD] = {1u};   /* layout experimen
  * (code layout of the hot rect path), though it adds about one polygon per frame there */
 /* in ITCM: 1.6 KB of code in main RAM here moved the hot submit_polygon / native face code after it and cost 2 fps in
  * the corridor (instruction cache sets), whatever the pass itself did */
-__attribute__((section(".zitcm_last"), noinline)) static void sprite_aa_pass(s16 x, s16 y, s16 z, s32 w, s32 h, u32 u0, u32 v0, u8 r, u8 g, u8 b) {
+#ifndef NDS_AA_ITCM
+#define NDS_AA_ITCM 1
+#endif
+#if NDS_AA_ITCM
+__attribute__((section(".zitcm_last"), noinline))
+#else
+__attribute__((noinline))
+#endif
+static void sprite_aa_pass(s16 x, s16 y, s16 z, s32 w, s32 h, u32 u0, u32 v0, u8 r, u8 g, u8 b) {
 #ifdef NDS_AA_EXP_NOP
     if (NDS_AA_EXP_NOP == 2) return;
     if (NDS_AA_EXP_NOP == 1) { s_nds_stats.poly_submitted++; return; }
@@ -1413,7 +1421,12 @@ int gpu_soft_read_vram(u32 x, u32 y, u32 w, u32 h, u16 *out) {
 #ifndef NDS_GP0_LAST
 #define NDS_GP0_LAST 0
 #endif
-#if NDS_GP0_LAST
+#ifndef NDS_GP0_ITCM
+#define NDS_GP0_ITCM 1
+#endif
+#if !NDS_GP0_ITCM
+/* main RAM: frees 10 KB of ITCM */
+#elif NDS_GP0_LAST
 __attribute__((section(".zitcm_last")))
 #else
 ITCM_CODE
