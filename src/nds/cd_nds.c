@@ -416,7 +416,19 @@ static const PakRange *find_pak_range(const PcCdImage *image, u32 lba) {
     return NULL;
 }
 
+#ifdef NDS_SD_DEBUG
+u32 g_sd_ticks[2];   /* debug: bus ticks in CD image reads (0) and SPU swap reads/writes (1) */
+static int pc_cd_image_read_impl(PcCdImage *image, s32 lba, u8 *out, char *err, size_t err_size);
 int pc_cd_image_read(PcCdImage *image, s32 lba, u8 *out, char *err, size_t err_size) {
+    u32 t0 = cpuGetTiming();
+    int rc = pc_cd_image_read_impl(image, lba, out, err, err_size);
+    g_sd_ticks[0] += cpuGetTiming() - t0;
+    return rc;
+}
+static int pc_cd_image_read_impl(PcCdImage *image, s32 lba, u8 *out, char *err, size_t err_size) {
+#else
+int pc_cd_image_read(PcCdImage *image, s32 lba, u8 *out, char *err, size_t err_size) {
+#endif
     u32 i;
     u32 oldest_idx = 0;
     u32 oldest_age = 0xFFFFFFFFu;

@@ -136,12 +136,18 @@ static int swap_open(void) {
 static int swap_write(u32 p, const u8 *buf) {
     if (!swap_open()) return 0;
     if (s_slot[p] == 0xFFFFu) s_slot[p] = s_nslots++;
+#ifdef NDS_SD_DEBUG
+    { extern u32 g_sd_ticks[2]; u32 t0 = cpuGetTiming(); int ok = fseek(s_swap, (long)s_slot[p] * (long)PAGE_SIZE, SEEK_SET) == 0 && fwrite(buf, 1, PAGE_SIZE, s_swap) == PAGE_SIZE; g_sd_ticks[1] += cpuGetTiming() - t0; return ok; }
+#endif
     if (fseek(s_swap, (long)s_slot[p] * (long)PAGE_SIZE, SEEK_SET) != 0) return 0;
     return fwrite(buf, 1, PAGE_SIZE, s_swap) == PAGE_SIZE;
 }
 
 static int swap_read(u32 p, u32 off, u8 *dst, u32 n) {
     if (!s_swap || s_slot[p] == 0xFFFFu) return 0;
+#ifdef NDS_SD_DEBUG
+    { extern u32 g_sd_ticks[2]; u32 t0 = cpuGetTiming(); int ok = fseek(s_swap, (long)s_slot[p] * (long)PAGE_SIZE + (long)off, SEEK_SET) == 0 && fread(dst, 1, n, s_swap) == n; g_sd_ticks[1] += cpuGetTiming() - t0; return ok; }
+#endif
     if (fseek(s_swap, (long)s_slot[p] * (long)PAGE_SIZE + (long)off, SEEK_SET) != 0) return 0;
     return fread(dst, 1, n, s_swap) == n;
 }
@@ -987,7 +993,9 @@ void nds_spu_klog_dump(const char *path) {
         fprintf(f, "%u v%u %05x p%04x vl%04x vr%04x pg%u nz%u ch%d\n", (unsigned)k->tick, k->voice, (unsigned)k->start, k->pitch, k->vl, k->vr, k->present, k->nz, (int)(s8)k->ch);
     }
     for (u32 i = 0; i < s_st_n; i++) fprintf(f, "%u STEAL req%03x victim%03x\n", (unsigned)s_st[i].tick, s_st[i].req, s_st[i].victim);
+#if defined(MML1_AUTOPILOT)
     for (u32 i = 0; i < s_ul_n; i++) fprintf(f, "UNDER virt %u real %u idle %u frames %u\n", (unsigned)s_ul[i][0], (unsigned)s_ul[i][1], (unsigned)s_ul[i][2], (unsigned)s_ul[i][3]);
+#endif
     { fprintf(f, "0 MAP "); for (u32 q = 0; q < PAGE_COUNT; q++) fputc(s_page[q] ? 49 : 48, f); fputc(10, f); }
     fclose(f);
 }
