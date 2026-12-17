@@ -473,3 +473,21 @@ Measured with NDS_PACE_IRQ=0 (continuous frame times, 60-340 s), autopilot HUD b
 - Follow-up A/B on top of h8: NDS_MESH_VCACHE=0 gives corridor 20.2 fps / p99 5 / 3.7% >4vb / 84.1% <=3vb, long route
   21.9 / 6 / 5.7% / 81.9% (equal). The cache is now off by default.
 - Presented cadence with the adaptive IRQ pacing (p8, corridor): 17.4 fps, p99 5 vb, 2.6% >4vb, 57% of swaps at 3 vb.
+
+## XA start, disc seeks, test-run robustness (2026-12-17, 13:29-14:14 BRT)
+
+- XA channel start (NDS_XA_ASYNC, default 1): both channel messages go out back to back without waiting for the ARM7.
+  Long route 21.9 fps either way, 0 XA starves.
+- Long-route 10-13 vb frames (108-114 s, ~590 polys): spike profile (MML1_PROF_SPIKE=8, 95-125 s) was get_fat 12.5%,
+  DLDI 12.1%, f_lseek 8.2%, move_window 2.7%: FatFs walking the disc image's cluster chain from the start on a
+  backward seek (the frames with exactly 1 CD read, the XA stream start). Fix (NDS_CD_FASTSEEK, default 1):
+  fatInitLookupCacheFile on the image (FatFs fast seek; 8 KB max, shrunk to fit). Frames >= 10 vb on the long route
+  4 -> 2, no 11-13 vb frames left. What remains at 8-10 vb is XA streaming itself: 12-13 sectors read per frame (the
+  drive reads every interleaved sector of an XA file, 7 of 8 of them other channels).
+- nds_native_entry: hoisting the entry origin's scratchpad reads gave corridor 20.3 / long 20.8 fps (long -1.1):
+  not kept.
+- Corridor fps moves between about 18.8 and 20.3 between builds with no corridor-relevant change (h9 20.2, h10 18.8,
+  h12 20.3): code layout. Corridor-only differences under ~1.5 fps are not evidence.
+- Test scripts (mml1-work/run_mel3.sh, vrec.sh): unique display number via a lock dir, the config restored and melonDS
+  restarted (up to 4 tries) when it dies at start (toml::serialization_error). Never edit them while runs are
+  going: bash reads scripts as it runs, and an edit broke three runs.
