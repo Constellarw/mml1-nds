@@ -337,3 +337,35 @@ would therefore buy ~0 fps in gameplay (and needs a custom ARM7 binary plus DLDI
 support). GX per-part display lists only save FIFO submission, which the stall counters already put under 1 %; the
 CPU cost is the software transform/GP0 translation, and caching it is blocked by per-frame animation and the
 double-buffered texture cache. Neither prototype was kept.
+
+## 2026-12-17: self-run decisions (melonDS, DS mode, JIT off, software renderer, LimitFPS)
+
+### Gated sprite AA vs no AA (release config, skip-behind on; t 60-340, shown fps / game fps)
+
+| route      | gated AA (aA)   | no AA (aN)      |
+|------------|-----------------|-----------------|
+| corridor   | 16.41 / 19.28 (x2, identical) | 16.40 / 19.18 (x2, identical) |
+| forest     | FOREST_AA       | 15.49 / 16.50   |
+| long route | 16.84 / 19.54   | 16.84 / 19.56   |
+
+Runs are deterministic (repeat runs give the same numbers). With the frame skip on, the AA gate costs nothing measurable
+(the 2 fps corridor gap of 2026-12-16 was with skip off and is an ITCM-layout state, not AA work). Decision: gated AA stays
+on in the release; NDS_SPRITE_AA=0 remains a build switch.
+
+### Dialogue box ("black box" on hardware)
+
+Not reproduced in melonDS. In the long route the box opens translucent at 135 s; GX line there: p596 v2303 rl46 uf0 ov0
+(polygon RAM 596/2048, vertex RAM 2303/6144, all 46 line buffers free, no underflow/overflow). Corridor p313 v1172, forest
+p727 v2835, all uf0 ov0. Polygon/vertex limits and line-buffer underflow are therefore not the cause in the scenes
+measured; the box is an untextured subtractive rect drawn as black with alpha maxc>>3 (POLY_ID 2), which melonDS renders
+translucent. Still open: a hardware-only difference (needs the busy-ruin save and a real DS to confirm).
+
+### Lock-on
+
+PS1 R2 (lock-on, hold) was only on the touch screen. L/R are L1/R1 (turn), so plain R cannot take it. New mapping
+(NDS_LOCK_SELECT, default 1): SELECT+R = R2, SELECT+L = L2; SELECT alone reaches the game as a 4-poll pulse on release when
+no combo (L, R or B) was used. Touch halves still give L2/R2. melonDS: SELECT+R held changes the camera like the touch R2.
+
+### Not done this session
+CPU work on the software transform / draw translation (A/B runs take 7 min and the corridor rate jumps between layout
+states, so no change could be judged in the time), Support Car heap vs the 40K floor, 245-265 s room flicker.
