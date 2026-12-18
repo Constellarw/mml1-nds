@@ -175,11 +175,19 @@ $(NITROFS)/ovl/.stamp: $(SD_OVL)/st01.dsl $(SD_OVL)/st05.dsl $(SD_OVL)/support.d
 	cp $(SD_OVL)/st01.fix $(SD_OVL)/st05.fix $(SD_OVL)/support.fix $(NITROFS)/ovl/
 	@touch $@
 
-$(TARGET_NDS): $(BUILD)/arm9.elf $(ALL_OVL_DSLS) $(NITROFS)/ovl/.stamp
+# ROM banner shown by the R4/DS menu: 32x32 4bpp icon (palette index 0 = transparent, unused) + title lines,
+# and the 12-char internal header title.
+ICON_BMP := assets/icon.bmp
+BANNER_TEXT := Mega Man Legends;Capcom
+HEADER_TITLE := MEGAMAN LGD
+
+$(TARGET_NDS): $(BUILD)/arm9.elf $(ALL_OVL_DSLS) $(NITROFS)/ovl/.stamp $(ICON_BMP)
 	$(NDSTOOL) -c $@ \
 		-9 $(BUILD)/arm9.elf \
 		-7 $(BLOCKSDS)/sys/arm7/main_core/arm7_minimal.elf \
-		-d $(NITROFS)
+		-d $(NITROFS) \
+		-b $(ICON_BMP) "$(BANNER_TEXT)" \
+		-g "####" "##" "$(HEADER_TITLE)"
 
 $(BUILD)/readelf_all.txt: $(BUILD)/arm9.elf $(ALL_OVL_DSLS)
 	$(READELF) -S -W $(BUILD)/arm9.elf $(ALL_OVL_ELFS) > $@
@@ -238,9 +246,10 @@ nds-nitrofs:
 	cp "$(PAK)" $(BUILD)/nitrofs_full/mml1_ds.pak
 	cp $(SD_OVL)/*.dsl $(SD_OVL)/*.fix $(BUILD)/nitrofs_full/ovl/
 ifeq ($(and $(HAVE_ARM_GCC),$(HAVE_PYTHON3)),)
-	$(BLOCKSDS_WRAP) bash -c '$(NDSTOOL) -c "$(OUT)" -9 "$(BUILD)/arm9.elf" -7 "$$BLOCKSDS/sys/arm7/main_core/arm7_minimal.elf" -d "$(BUILD)/nitrofs_full"'
+	$(BLOCKSDS_WRAP) bash -c '$(NDSTOOL) -c "$(OUT)" -9 "$(BUILD)/arm9.elf" -7 "$$BLOCKSDS/sys/arm7/main_core/arm7_minimal.elf" -d "$(BUILD)/nitrofs_full" -b "$(ICON_BMP)" "$(BANNER_TEXT)" -g "####" "##" "$(HEADER_TITLE)"'
 else
-	$(NDSTOOL) -c "$(OUT)" -9 "$(BUILD)/arm9.elf" -7 "$(BLOCKSDS)/sys/arm7/main_core/arm7_minimal.elf" -d "$(BUILD)/nitrofs_full"
+	$(NDSTOOL) -c "$(OUT)" -9 "$(BUILD)/arm9.elf" -7 "$(BLOCKSDS)/sys/arm7/main_core/arm7_minimal.elf" -d "$(BUILD)/nitrofs_full" \
+		-b $(ICON_BMP) "$(BANNER_TEXT)" -g "####" "##" "$(HEADER_TITLE)"
 endif
 	@ls -lh "$(OUT)"
 
