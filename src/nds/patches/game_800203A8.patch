@@ -145,3 +145,15 @@
      u32 addr_mask = PSX_TAG_ADDR_MASK; /* the link mask, in a register of its own ahead of the loops in the asm (not `const`: cc1 folds it back into each use) */
      u32 *sxy = MEMMAP_PTR(SCRATCHPAD(0x100));
      u16 *sz = MEMMAP_PTR(SCRATCHPAD(0x300));
+@@ -4700,6 +4766,11 @@
+  * face is one MeshFace pointer, the three-vertex and the one-vertex load are each one statement of gte.h, and a culled face leaves by
+  * `continue`. Equivalence test kept: src/pc/functest/Mesh_draw_textured.c. */
+ void Mesh_draw_textured(MeshList *mesh, s32 colour, s32 flags) {
++#if defined(NDS_NATIVE_MAP) && NDS_NATIVE_TEXTURED
++    if (nds_native_textured(mesh, colour, flags)) {
++        return;
++    }
++#endif
+     u32 len = 7u << PSX_TAG_LEN_SHIFT;
+     u32 addr_mask = PSX_TAG_ADDR_MASK;
+     SVECTOR *corners = (SVECTOR *)MEMMAP_PTR(SCRATCHPAD(0x100));
