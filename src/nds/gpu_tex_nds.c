@@ -706,7 +706,7 @@ static u32 s_last_frame_units;                /* units used in the previous fram
 /* take the oldest group of units no polygon of this frame uses and make it a new entry; 0xFFFFFFFF when none is free */
 /* Under pressure (a real drop in the last 120 frames or >= 48 units used) the last TEX_RESERVE units of a frame are
  * kept for 2D sprites: the HUD and dialogue glyphs come late in the ordering table and must never disappear. */
-#define TEX_RESERVE 4u
+#define TEX_RESERVE 2u
 static int s_tex_prio;
 void ntex_set_prio(int prio) { s_tex_prio = prio; }
 static __attribute__((noinline)) int reserve_blocks(u32 units) {
@@ -844,7 +844,7 @@ static __attribute__((noinline)) int page_consolidate(u32 hit, u8 cx, u8 cy, u8 
     return (int)best;
 }
 
-static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 *got_vh) {
+static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u8 vh_orig, u16 clut, u8 *got_vh) {
     TexSlot *ts = s_ts[s_back];
     /* n: 4bpp 1, 8bpp 2, 15bpp regions wide; units for 128 rows: 4bpp 1, 8bpp 2, 15bpp n */
     const u8 nw = n;
@@ -874,7 +874,7 @@ static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 *got_vh) {
             if ((u32)(e->vh & 7u) > hi) hi = (u32)(e->vh & 7u);
         }
     }
-    if (NDS_TEX_CONSOLIDATE && hit != 0xFFFFFFFFu && s_frame - s_last_over_frame < 120u && ts[hit].cons_frame != s_frame) {
+    if (NDS_TEX_CONSOLIDATE && hit != 0xFFFFFFFFu && (s_frame - s_last_over_frame < 120u || s_last_frame_units >= 44u) && ts[hit].cons_frame != s_frame) {
         int c = page_consolidate(hit, cx, cy, tp, nw, clut, rows_units, gen, got_vh);
         if (c >= 0) return c;
     }
@@ -895,11 +895,11 @@ static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 *got_vh) {
         vh = (u8)((lo << 3) | hi);
         units = rows_units * (hi - lo + 1u);
         best = alloc_units(units, cx, cy, tp, nw, vh, clut, gen);
-        if (best >= 0xFFFFFFFEu && vh != req) {
-            /* no free group for the hull: the request alone may still fit */
+        if (best >= 0xFFFFFFFEu && vh != vh_orig) {
+            /* no free group for the hull/buddy range: fall back to the exact tight band range */
             s_frame_tex_overflow--;
-            vh = req;
-            units = rows_units * ((u32)(req & 7u) - (u32)(req >> 3) + 1u);
+            vh = vh_orig;
+            units = rows_units * ((u32)(vh_orig & 7u) - (u32)(vh_orig >> 3) + 1u);
             best = alloc_units(units, cx, cy, tp, nw, vh, clut, gen);
         }
     }
@@ -1088,7 +1088,7 @@ ITCM_CODE int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add,
     u32 key;
     int slot, pal = 0;
     u8 t0 = 0;
-    u8 vh = (u8)(((vmin / BAND_ROWS) << 3) | (vmax / BAND_ROWS)), got_vh = 7u;
+    u8 vh_orig = (u8)(((vmin / BAND_ROWS) << 3) | (vmax / BAND_ROWS)), vh = vh_orig, got_vh = 7u;
     u32 tex;
 
     if (tp == 3u) {
@@ -1109,13 +1109,21 @@ ITCM_CODE int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add,
 #endif
 #if NDS_TEX_BUDDY
     if (tp == 0u || tp == 3u) {
-        /* Binary-buddy band alignment ([0..1],[2..3],[4..5],[6..7], [0..3],[4..7], [0..7]):
-         * eliminates overlapping sub-band fragmentation AND improves bind-cache key hits. */
+        /* Bounded binary-buddy band alignment: prevents overlapping sub-band fragmentation
+         * without bloating 1-band or midpoint-straddling 2-band textures (e.g. [3..4] -> [0..7])
+         * that previously overflowed VRAM in heavy Cardon Forest views (Flutter + Roll + Barrell). */
         u32 lo = (u32)(vh >> 3), hi = (u32)(vh & 7u), d = lo ^ hi;
-        if (d <= 1u) { lo &= ~1u; hi = lo | 1u; }
-        else if (d <= 3u) { lo &= ~3u; hi = lo | 3u; }
-        else { lo = 0u; hi = 7u; }
-        vh = (u8)((lo << 3) | hi);
+        u32 blo = lo, bhi = hi;
+        if (d == 0u) {
+            if (s_last_frame_units < 40u) { blo = lo & ~1u; bhi = blo | 1u; }
+        } else if (d <= 1u) {
+            blo = lo & ~1u; bhi = blo | 1u;
+        } else if (d <= 3u && (hi - lo) >= 2u) {
+            blo = lo & ~3u; bhi = blo | 3u;
+        } else if ((hi - lo) >= 5u) {
+            blo = 0u; bhi = 7u;
+        }
+        vh = (u8)((blo << 3) | bhi);
     }
 #endif
     n = tp == 0u ? 1u : tp == 1u || tp == 3u ? 2u : (umax < 64u ? 1u : umax < 128u ? 2u : 4u);
@@ -1150,7 +1158,7 @@ ITCM_CODE int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add,
             n = 1u;
         }
     }
-    slot = get_page(cx, cy, tp, n, vh, clut, &got_vh);
+    slot = get_page(cx, cy, tp, n, vh, vh_orig, clut, &got_vh);
     if (slot < 0) {
         return 0;
     }
