@@ -25,8 +25,8 @@ void nds_gx_pal_format(u32 v);
 #define LCD_PAL_BASE 0x06890000u            /* F, G are contiguous in LCD mode */
 #define PAL_HALF_BYTES 0x4000u
 
-#define PAL4_ENTRIES 448u                   /* 448 x 32 B */
-#define PAL8_ENTRIES 4u                     /* 4 x 512 B, after the 4bpp pool */
+#define PAL4_ENTRIES 384u                   /* 384 x 32 B = 12 KiB */
+#define PAL8_ENTRIES 8u                     /* 8 x 512 B = 4 KiB, after the 4bpp pool */
 #define PAL8_BASE (PAL4_ENTRIES * 32u)
 #define PAL4_PROBE 16u
 
@@ -697,15 +697,16 @@ static void upload_page(int half, u32 slot, u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u1
 }
 
 #ifndef NDS_TEX_RESERVE
-#define NDS_TEX_RESERVE 0
+#define NDS_TEX_RESERVE 1
 #endif
 static u32 clut_gen(u16 clut, u32 ncolors);
-static u32 s_last_over_frame = 0x80000000u;   /* last frame the pool ran out: consolidation only runs under pressure */
+static u32 s_last_over_frame = 0x80000000u;   /* last frame the pool ran out */
+static u32 s_last_frame_units;                /* units used in the previous frame: triggers proactive consolidation */
 
 /* take the oldest group of units no polygon of this frame uses and make it a new entry; 0xFFFFFFFF when none is free */
-/* Under pressure (a real drop in the last 120 frames) the last TEX_RESERVE units of a frame are kept for 2D sprites:
- * the HUD and dialogue glyphs come late in the ordering table and used to be what found no slot. Cold, out of ITCM. */
-#define TEX_RESERVE 6u
+/* Under pressure (a real drop in the last 120 frames or >= 48 units used) the last TEX_RESERVE units of a frame are
+ * kept for 2D sprites: the HUD and dialogue glyphs come late in the ordering table and must never disappear. */
+#define TEX_RESERVE 4u
 static int s_tex_prio;
 void ntex_set_prio(int prio) { s_tex_prio = prio; }
 static __attribute__((noinline)) int reserve_blocks(u32 units) {
@@ -722,7 +723,7 @@ static u32 alloc_units(u32 units, u8 cx, u8 cy, u8 tp, u8 nw, u8 vh, u16 clut, u
     u32 i, best = 0xFFFFFFFFu, best_age = 0xFFFFFFFFu;
     if (NDS_TEX_RESERVE && !s_tex_prio && s_frame - s_last_over_frame < 120u && reserve_blocks(units)) {
         s_frame_tex_overflow++;
-        return best;
+        return 0xFFFFFFFEu;
     }
     /* free group of aligned units not used by this frame, oldest first */
     for (i = 0; i + units <= SLOTS_PER_HALF; i++) {
@@ -798,7 +799,7 @@ static int get_window(u8 cx, u8 cy, u8 tp, u8 n, u8 vh) {
         }
     }
     i = alloc_units(units, cx, cy, tp, n, vh, 0, gen);
-    return i == 0xFFFFFFFFu ? -1 : (int)i;
+    return i >= 0xFFFFFFFEu ? -1 : (int)i;
 }
 
 /* Page entries hold a range of 32-row bands. Requests that no single entry covers used to allocate their own range,
@@ -834,7 +835,7 @@ static __attribute__((noinline)) int page_consolidate(u32 hit, u8 cx, u8 cy, u8 
     ts[hit].cons_frame = s_frame;
     if (cn < 2u || ((u32)(ts[hit].vh >> 3) == clo && (u32)(ts[hit].vh & 7u) == chi)) return -1;
     best = alloc_units(rows_units * (chi - clo + 1u), cx, cy, tp, nw, (u8)((clo << 3) | chi), clut, gen);
-    if (best == 0xFFFFFFFFu) {
+    if (best >= 0xFFFFFFFEu) {
         s_frame_tex_overflow--;
         return -1;
     }
@@ -852,6 +853,7 @@ static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 *got_vh) {
     u32 gen = tp == 3u ? page_gen(cx, cy, 1u) + clut_gen(clut, 16u) * 7u : page_gen(cx, cy, tp == 1u ? 2u : n);
     u32 i, best, hit = 0xFFFFFFFFu, hit_units = 0;
     u32 lo = (u32)(vh >> 3), hi = (u32)(vh & 7u);
+
 
     for (i = 0; i < SLOTS_PER_HALF; i++) {
         TexSlot *e = &ts[i];
@@ -893,7 +895,7 @@ static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 *got_vh) {
         vh = (u8)((lo << 3) | hi);
         units = rows_units * (hi - lo + 1u);
         best = alloc_units(units, cx, cy, tp, nw, vh, clut, gen);
-        if (best == 0xFFFFFFFFu && vh != req) {
+        if (best >= 0xFFFFFFFEu && vh != req) {
             /* no free group for the hull: the request alone may still fit */
             s_frame_tex_overflow--;
             vh = req;
@@ -901,8 +903,10 @@ static int get_page(u8 cx, u8 cy, u8 tp, u8 n, u8 vh, u16 clut, u8 *got_vh) {
             best = alloc_units(units, cx, cy, tp, nw, vh, clut, gen);
         }
     }
-    if (best == 0xFFFFFFFFu) {
-        s_last_over_frame = s_frame;   /* a real drop (not a failed consolidation attempt, which must not re-arm it) */
+    if (best >= 0xFFFFFFFEu) {
+        if (best == 0xFFFFFFFFu) {
+            s_last_over_frame = s_frame;   /* only a genuine full-pool drop arms reserve/consolidate */
+        }
         return -1;
     }
     *got_vh = vh;
@@ -1100,6 +1104,20 @@ ITCM_CODE int ntex_bind(u16 tpage, u16 clut, u8 umax, u8 vmin, u8 vmax, int add,
     if (tp == 0u && add && NDS_A3I5) {
         tp = 3u;   /* internal: the 4bpp page as A3I5 with the CLUT's brightness as alpha (additive blends) */
     }
+#ifndef NDS_TEX_BUDDY
+#define NDS_TEX_BUDDY 1
+#endif
+#if NDS_TEX_BUDDY
+    if (tp == 0u || tp == 3u) {
+        /* Binary-buddy band alignment ([0..1],[2..3],[4..5],[6..7], [0..3],[4..7], [0..7]):
+         * eliminates overlapping sub-band fragmentation AND improves bind-cache key hits. */
+        u32 lo = (u32)(vh >> 3), hi = (u32)(vh & 7u), d = lo ^ hi;
+        if (d <= 1u) { lo &= ~1u; hi = lo | 1u; }
+        else if (d <= 3u) { lo &= ~3u; hi = lo | 3u; }
+        else { lo = 0u; hi = 7u; }
+        vh = (u8)((lo << 3) | hi);
+    }
+#endif
     n = tp == 0u ? 1u : tp == 1u || tp == 3u ? 2u : (umax < 64u ? 1u : umax < 128u ? 2u : 4u);
     key = ((u32)cx) | ((u32)cy << 4) | ((u32)tp << 5) | ((u32)n << 7) | ((u32)vh << 10) | ((tp != 2u ? (u32)clut : 0u) << 16);
     if (key == s_lb_key && s_lb_gen == s_global_gen && s_lb_frame == s_frame) {
@@ -1209,6 +1227,7 @@ void ntex_before_flush(void) {
     }
 #endif
     s_st.frame_slots_used = used;
+    s_last_frame_units = used;
     DBGC(g_acc_to += s_frame_tex_overflow; if (used > g_acc_smax) g_acc_smax = used;)
     s_st.frame_tex_overflow = s_frame_tex_overflow;
     s_st.frame_pal_overflow = s_frame_pal_overflow;

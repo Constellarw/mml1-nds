@@ -41,7 +41,7 @@ static __attribute__((noinline)) int nds_native_mesh(void *mesh, u32 *ot, u32 *v
     p = list + *(u8 *)MEMMAP_PTR(SCRATCHPAD(0)) * (quad ? MESH_QUAD_PRIM_WORDS : MESH_TRI_PRIM_WORDS);
     rgb = PS1_GET_SCRATCH_WORD(0xE4);
     fog = PS1_GET_SCRATCH_WORD(0xE0);
-    hdr = 0xF0000000u | ((u32)mtx << 22) | (((rgb >> 25) & 1u) << 21) | (1u << 18) | ((u32)quad << 17) | (3u << 15) |
+    hdr = 0xF0000000u | ((((u32)mtx & 63u) << 22) | (((u32)mtx >> 6) << 19)) | (((rgb >> 25) & 1u) << 21) | (1u << 18) | ((u32)quad << 17) | (3u << 15) |
           ((rgb >> 3) & 0x1Fu) | (((rgb >> 11) & 0x1Fu) << 5) | (((rgb >> 19) & 0x1Fu) << 10);
     vaddr = PS1_A(vertex);
 #if NDS_MESH_VCACHE

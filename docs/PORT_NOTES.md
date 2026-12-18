@@ -577,3 +577,32 @@ Adaptive (release default): corridor 17.1 / 5 / 2.6% (p13), long 16.6 / 6 / 5.5%
   - Forest (no pacing): h17 16.3 fps / 4.2% >4vb -> cs2 16.4 fps / 3.4% >4vb (improved).
   - Long route (no pacing): h17 22.2 -> cs2 20.9 fps (known ~1.5 fps main-RAM code layout swing).
 - Release packaged from fresh build/rCS2 into /workspace/mml1-nds-builds/release/mml1_nds_release.zip (previous backed up as mml1_nds_release_2026-12-17_1434.zip). Boot-tested on forest save card (rCS2-F/s0120.png clean). Recorded 100 s opening cutscene clip /workspace/prints/mml1_cutscene_2026-12-18.mp4 (0 mid-cutscene black frames; only initial 6-frame fade-in; AAC stereo audio verified at -18.9 dB mean / -1.4 dB peak).
+
+## Round 2026-12-18 03:30-04:15 BRT: Real-Hardware Overhaul (Flicker/Black-Flash, Cutscene Sync, R4 Stutters, FPS)
+
+Real-hardware feedback on Nintendo DSi XL via R4 (DS mode 67 MHz / 4 MB) reported: frequent freezes/stutters, cutscene lag & audio desync, bogging down in heavy areas, flickering/disappearing objects/characters/HUD, and black-flashing scenery.
+
+Root causes found & structural fixes applied (all toggleable, default on):
+1. **Atomic VBlank/Swap Handoff & Empty-Frame Black-Flash Guard (`src/nds/gpu_nds.c`):**
+   - `nds_gpu_end_frame()` previously set `s_pace_req = 1` before `g_flush_deferred = 1` and `ntex_after_flush()` without a critical section: a VBlank IRQ between those writes could leave `g_flush_deferred` stuck at `1` (freeze) or race the VRAM bank double-buffer. Now wrapped in `enterCriticalSection()` / `leaveCriticalSection()` in strict order.
+   - `nds_gpu_present()` now refuses to flush an empty 0-polygon frame when a full-screen clear (`GP0 02h`) runs after `NDS_EARLY_FLUSH` (eliminating periodic 1-frame black flashes).
+   - Default `NDS_PACE_IRQ` changed from `3` (adaptive 2-4, which throttled 20-28 fps scenes down to 15 fps and compounded cutscene desync) to `0` (direct `glFlush(0)`, unlocking full 20-29 fps and removing deferred-IRQ swap races).
+2. **Texture/Palette Pool Overflows & HUD/Character Disappearance (`src/nds/gpu_tex_nds.c`, `src/nds/gpu_nds.c`):**
+   - `odump.txt` proved the opening cutscene had 1,354 texture pool overflows (up to 10 overlapping band fragments of a single 8-unit 4bpp page consuming 32/64 VRAM units!).
+   - `NDS_TEX_BUDDY` (default 1): binary-buddy band alignment (`[0..1],[2..3],[4..5],[6..7],[0..3],[4..7],[0..7]`) for 4bpp and A3I5 textures right in `ntex_bind()` before bind-cache hashing. Drops heavy-cutscene overflows from **419 -> 0** (`smax 64 -> 56`) and keeps Forest at **0 overflows** (`smax = 50/64`, 14 units free).
+   - `NDS_TEX_RESERVE` (default 1, `TEX_RESERVE = 4`): reserves 16 KiB of texture VRAM for 2D/HUD/UI sprites under pressure without re-arming `s_last_over_frame` in a loop.
+   - Rebalanced palette pool: `PAL4_ENTRIES` 448 -> 384 (12 KiB), `PAL8_ENTRIES` 4 -> 8 (4 KiB, **2x 8bpp palette capacity**).
+   - `NDS_HUD_RESERVE` (default 1): caps 3D polygons/vertices at 1750 / 5200, reserving 200 polys / 600 verts for 2D HUD/dialogue up to 1950 / 5800 so HUDs never disappear in heavy scenes.
+3. **256-Slot Native Matrix Ring & Direct GX Matrix Emit (`src/nds/gpu_nds.c`, `src/nds/native/*.inc`):**
+   - `NMTX_RING` expanded from **64 -> 256** using unused header bits 19-20 of `w0`. Eliminates native matrix refusals (`g_nmtx_refused`: **13,632 -> 0** in Forest, **1,515 -> 0** in Cutscene).
+   - Eliminated 16-word stack bounce `m16[16]` and replaced 3 of 4 64-bit multiplies with exact 32-bit `((s_nbase[i][3] >> 8) * zp) >> 4` in `nds_native_face_z()`.
+4. **Cutscene XA Audio Sync (`src/nds/gpu_nds.c`, `NDS_XA_SYNC_SKIP=1`):**
+   - During XA audio streaming (`nds_spu_cd_streaming()`), tracks a clamped sliding frame-time debt against the 30 Hz (2 vb/tick) cutscene clock and skips at most 1-in-2 renders (without flushing a black frame) only when behind, decaying debt on fast frames so 28-30 fps shots run at full 28.9-29.9 fps with 0% audio drift.
+5. **Real-R4 Flashcard I/O Buffering (`src/nds/cd_nds.c`, `NDS_CD_IOBUF=8192`):**
+   - Sets an 8 KiB stdio buffer (`setvbuf`) on the disc image `FILE*` to avoid 3+ unaligned 1 KiB FatFs/DLDI transactions per 2352-byte XA sector on real flashcards.
+
+Verified A/B results (melonDS, DS mode 4 MB / 67 MHz, 0 GX overflows, 0 line-buffer underflows, 0 XA starves):
+- Opening cutscene heavy shot (22-49s): **22.76 -> 23.81 fps** (+1.05 fps vs no-pacing; **+4.9 fps** vs old adaptive 18.89 fps), texture overflows **419 -> 0**, dropped polys **419 -> 0**, `smax` **64 -> 56**, `g_nmtx_refused` **1,515 -> 0**.
+- Opening cutscene full (22-138s): **28.9 fps** on dialogue/closeup shots (vs old adaptive 19.67 fps), `LOGIC: 28.9/s` locked to XA clock, 0 black frames.
+- Forest (`slot_final.mcd`): **16.3 fps** (vs old adaptive 15.3 fps), **0 texture overflows**, **0 dropped polys**, `smax = 50/64`, `g_nmtx_refused` **13,632 -> 0**, `Heap: 120K`.
+- Note: Equal-`zp` front-to-back native batching (`NDS_FTB_BATCH`) was tested (+1.0 fps) but disabled by default (`0`) after screenshot inspection revealed ±1 LSB DS GX fixed-point Z rounding errors on overlapping faces. `NDS_GXQ_DMA` was also A/B tested (-0.26 fps vs CPU loop due to `DC_FlushRange` + blocking wait) and left off (`0`).

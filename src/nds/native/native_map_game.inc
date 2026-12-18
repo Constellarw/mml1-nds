@@ -279,7 +279,7 @@ static __attribute__((noinline)) int nds_native_entry(u8 *pair, int mode) {
             head = PS1_A(p);
         }
         a = ((code >> 3) & 0x1F) | (((code >> 11) & 0x1F) << 5) | (((code >> 19) & 0x1F) << 10);
-        p[1] = 0xF0000000u | ((u32)mtx << 22) | (((code >> 25) & 1u) << 21) | (u32)a;
+        p[1] = 0xF0000000u | ((((u32)mtx & 63u) << 22) | (((u32)mtx >> 6) << 19)) | (((code >> 25) & 1u) << 21) | (u32)a;
         p[2] = (clut_tpage_base_clut | fog) | tpage16;
         p[3] = PS1_A(col);
         p[4] = (u16)v[0][0] | ((u32)(u16)v[0][1] << 16);
@@ -493,7 +493,7 @@ static __attribute__((noinline)) int nds_native_tile_impl(u8 *src, SVECTOR *pos,
         }
         {
             u32 a = ((colour >> 3) & 0x1F) | (((colour >> 11) & 0x1F) << 5) | (((colour >> 19) & 0x1F) << 10);
-            p[1] = 0xF0000000u | ((u32)mtx << 22) | (((colour >> 25) & 1u) << 21) | ((tri ? 2u : 1u) << 15) | a;
+            p[1] = 0xF0000000u | ((((u32)mtx & 63u) << 22) | (((u32)mtx >> 6) << 19)) | (((colour >> 25) & 1u) << 21) | ((tri ? 2u : 1u) << 15) | a;
         }
         p[2] = ((work->clut | work->fog) & 0xFFFF0000u) | (work->page >> 16);
         p[3] = z2;

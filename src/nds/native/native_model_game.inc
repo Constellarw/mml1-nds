@@ -47,7 +47,7 @@ static __attribute__((noinline)) int nds_native_block(ModelHead *head) {
         s_nb_eye[i].z = ((m[6] * x + m[7] * y + m[8] * z) >> 12) + m[11];
     }
     rgb = PS1_GET_SCRATCH_WORD(0xE4);
-    hdr = 0xF0000000u | ((u32)mtx << 22) | (3u << 15) |
+    hdr = 0xF0000000u | ((((u32)mtx & 63u) << 22) | (((u32)mtx >> 6) << 19)) | (3u << 15) |
           ((rgb >> 3) & 0x1Fu) | (((rgb >> 11) & 0x1Fu) << 5) | (((rgb >> 19) & 0x1Fu) << 10);
     ct = ((w | PS1_GET_SCRATCH_WORD(0xE0)) & 0xFFFF0000u) | (w & 0xFFFFu) | 0x20u;
     vaddr = PS1_A(vtx);
@@ -156,7 +156,7 @@ static __attribute__((noinline)) int nds_native_textured(MeshList *mesh, s32 col
     vaddr = PS1_A(verts);
     attr = mesh->attr;
     ct = ((attr | *(u32 *)MEMMAP_PTR(SCRATCHPAD(0xE0))) & 0xFFFF0000u) | (attr & 0xFFFFu);
-    hdr_base = 0xF0000000u | ((u32)mtx << 22) | (3u << 15);
+    hdr_base = 0xF0000000u | ((((u32)mtx & 63u) << 22) | (((u32)mtx >> 6) << 19)) | (3u << 15);
 
     n = mesh->ntri;
     if (n != 0u) {

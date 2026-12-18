@@ -35,7 +35,7 @@
 #define NDS_PACE_ADAPT 1   /* with NDS_PACE_IRQ: adapt the cadence between 2 and 4 vblanks (NDS_PACE_IRQ = start) */
 #endif
 #ifndef NDS_PACE_IRQ
-#define NDS_PACE_IRQ 3   /* N: swap from the vblank IRQ at most every N vblanks; the CPU goes on with the next frame */
+#define NDS_PACE_IRQ 0   /* 0: direct glFlush(0) for full 20-29 fps and zero deferred-IRQ swap races on real hardware */
 #endif
 #if NDS_PACE_IRQ
 #define GXQ_WORDS 6144u
@@ -47,7 +47,10 @@ extern volatile int g_flush_deferred;
 extern void (*g_vblank_hook)(void);
 static void pace_vblank(void);
 #endif
-static u32 s_gxq[GXQ_WORDS];
+#ifndef NDS_GXQ_DMA
+#define NDS_GXQ_DMA 0
+#endif
+static u32 s_gxq[GXQ_WORDS] __attribute__((aligned(32)));
 static u32 s_gxq_n;
 static int s_gxq_on;
 static u32 s_gx_fmt_pending, s_gx_fmt_cur = 0xFFFFFFFFu, s_gx_color_cur = 0xFFFFFFFFu;
@@ -67,6 +70,14 @@ static void gxq_drain(void) {
     ST_BEGIN();
     u32 i, n = s_gxq_n;
     if (n > g_gxq_peak) g_gxq_peak = n;
+#if NDS_GXQ_DMA
+    if (n >= 16u) {
+        DC_FlushRange(s_gxq, n * 4u);
+        dmaSetParams(3, s_gxq, (void *)&GFX_FIFO, DMA_FIFO | n);
+        while (dmaBusy(3)) {
+        }
+    } else
+#endif
     for (i = 0; i < n; i++) {
         GFX_FIFO = s_gxq[i];
     }
@@ -202,6 +213,16 @@ void nds_gx_pal_format(u32 v) { GFX_PAL_FORMAT = v; }
  */
 
 #define NDS_MAX_POLYS     1950u
+#ifndef NDS_HUD_RESERVE
+#define NDS_HUD_RESERVE   1
+#endif
+#if NDS_HUD_RESERVE
+#define NDS_3D_MAX_POLYS  1750u
+#define NDS_3D_MAX_VERTS  5200u
+#else
+#define NDS_3D_MAX_POLYS  NDS_MAX_POLYS
+#define NDS_3D_MAX_VERTS  NDS_MAX_VERTS
+#endif
 #ifdef MML1_DEBUG_HUD
 u32 g_gx_prams, g_gx_vrams, g_gx_rdl, g_gx_underflows, g_gx_overflows;
 #endif
@@ -319,13 +340,15 @@ static int quad_convex(const s16 *x, const s16 *y) {
  * of its place in the walk (next_poly_z), like every other primitive. Everything is scaled by 256 for precision. */
 typedef struct { uint32_t data[32]; uint32_t ctrl[32]; } NdsGteRegsN;
 extern NdsGteRegsN pc_gte;
-#define NMTX_RING 64u
+#define NMTX_RING 256u
 static s32 s_nmtx[NMTX_RING][14];   /* RT (9, 4.12), TR (3), H, OFX | OFY << 16 */
 static u32 s_nmtx_last = 0xFFFFFFFFu;
 static u32 s_nmtx_pending;           /* ring entries taken since the last OT walk */
 u32 g_nmtx_refused;
 const s32 *nds_native_mtx_cur;
 static int s_native_mv;              /* the position matrix is not the identity */
+static u32 s_loaded_mtx_key = 0xFFFFFFFFu;
+static s16 s_loaded_zp;
 static s32 s_nbase[4][4];
 static u32 s_nbase_key = 0xFFFFFFFFu;
 u32 g_native_faces;
@@ -386,6 +409,7 @@ static int native_mtx_snapshot_slow(void) {
 static inline void native_restore(void) {
     if (s_native_mv) {
         s_native_mv = 0;
+        s_loaded_mtx_key = 0xFFFFFFFFu;
         if (gxq_queueing(1u)) {
             s_gxq[s_gxq_n++] = 0x15u;
         } else {
@@ -418,9 +442,9 @@ __attribute__((aligned(NDS_FACE_ALIGN)))
 #if NDS_FACE_ITCM
 ITCM_CODE
 #endif
-void nds_native_face(const u32 *w) {
+static void nds_native_face_z(const u32 *w, s16 forced_zp, int use_forced_zp) {
     u32 w0 = w[0];
-    u32 mi = (w0 >> 22) & 63u;
+    u32 mi = ((w0 >> 22) & 63u) | (((w0 >> 19) & 3u) << 6);
     int is_semi = (int)((w0 >> 21) & 1u);
     u16 clut = (u16)(w[1] >> 16), tpage = (u16)w[1];
     u32 kind = (w0 >> 15) & 3u;
@@ -434,14 +458,16 @@ void nds_native_face(const u32 *w) {
     s32 m16[16];
     s16 zp;
     u32 k;
+    u32 key;
+    int need_mtx;
 
     if (!s_in_frame) return;
-    if (s_nds_stats.poly_submitted + 1u >= NDS_MAX_POLYS || s_nds_stats.vtx_submitted + 6u >= NDS_MAX_VERTS) {
+    if (s_nds_stats.poly_submitted + 1u >= NDS_3D_MAX_POLYS || s_nds_stats.vtx_submitted + 6u >= NDS_3D_MAX_VERTS) {
         s_nds_stats.poly_dropped_limit++;
         return;
     }
     {
-        u32 key = (mi << 24) ^ (((u32)(u16)(s_ofs_x - s_fb_x)) << 12) ^ (u32)(u16)(s_ofs_y - s_fb_y);
+        key = (mi << 24) | (((u32)(s_ofs_x - s_fb_x) & 0xFFFu) << 12) | ((u32)(s_ofs_y - s_fb_y) & 0xFFFu);
         if (key != s_nbase_key) {
             const s32 *m = s_nmtx[mi];
             s32 hh = m[12];
@@ -473,17 +499,9 @@ void nds_native_face(const u32 *w) {
 #endif
         }
     }
-    zp = next_poly_z();
-#if NDS_FACE_SCALE
+    zp = use_forced_zp ? forced_zp : next_poly_z();
+    need_mtx = (!s_native_mv || key != s_loaded_mtx_key || zp != s_loaded_zp);
     (void)m16;
-#else
-    for (int i = 0; i < 4; i++) {
-        m16[i * 4 + 0] = s_nbase[i][0];
-        m16[i * 4 + 1] = s_nbase[i][1];
-        m16[i * 4 + 2] = (s32)(((s64)s_nbase[i][3] * zp) >> 12);
-        m16[i * 4 + 3] = s_nbase[i][3];
-    }
-#endif
     if (kind == 0u) {
         /* map model face: uv words behind the colour-list pointer, corners as x, y, z halfwords */
         extern u8 g_arena[];
@@ -584,7 +602,29 @@ void nds_native_face(const u32 *w) {
     s_nds_stats.poly_submitted++; g_native_faces++; return;
 #endif
 #ifndef NDS_DIAG_NOMTX
-    native_load_matrix(m16);
+    if (need_mtx) {
+        s32 z0 = ((s_nbase[0][3] >> 8) * (s32)zp) >> 4;
+        s32 z1 = ((s_nbase[1][3] >> 8) * (s32)zp) >> 4;
+        s32 z2 = ((s_nbase[2][3] >> 8) * (s32)zp) >> 4;
+        s32 z3 = (s32)(((s64)s_nbase[3][3] * (s32)zp) >> 12);
+        if (gxq_queueing(17u)) {
+            u32 *q = &s_gxq[s_gxq_n];
+            q[0] = 0x16u;
+            q[1] = (u32)s_nbase[0][0]; q[2] = (u32)s_nbase[0][1]; q[3] = (u32)z0; q[4] = (u32)s_nbase[0][3];
+            q[5] = (u32)s_nbase[1][0]; q[6] = (u32)s_nbase[1][1]; q[7] = (u32)z1; q[8] = (u32)s_nbase[1][3];
+            q[9] = (u32)s_nbase[2][0]; q[10] = (u32)s_nbase[2][1]; q[11] = (u32)z2; q[12] = (u32)s_nbase[2][3];
+            q[13] = (u32)s_nbase[3][0]; q[14] = (u32)s_nbase[3][1]; q[15] = (u32)z3; q[16] = (u32)s_nbase[3][3];
+            s_gxq_n += 17u;
+        } else {
+            vu32 *r = (vu32 *)0x04000458u;
+            *r = (u32)s_nbase[0][0]; *r = (u32)s_nbase[0][1]; *r = (u32)z0; *r = (u32)s_nbase[0][3];
+            *r = (u32)s_nbase[1][0]; *r = (u32)s_nbase[1][1]; *r = (u32)z1; *r = (u32)s_nbase[1][3];
+            *r = (u32)s_nbase[2][0]; *r = (u32)s_nbase[2][1]; *r = (u32)z2; *r = (u32)s_nbase[2][3];
+            *r = (u32)s_nbase[3][0]; *r = (u32)s_nbase[3][1]; *r = (u32)z3; *r = (u32)s_nbase[3][3];
+        }
+        s_loaded_mtx_key = key;
+        s_loaded_zp = zp;
+    }
 #endif
 #endif
     s_native_mv = 1;
@@ -601,11 +641,15 @@ void nds_native_face(const u32 *w) {
             glVertex3v16(vx[vi], vy[vi], vz[vi]);
         }
     }
-    s_nds_stats.vtx_submitted += 4u;
+    s_nds_stats.vtx_submitted += tri ? 3u : 4u;
     s_nds_stats.quads_count++;
     s_nds_stats.poly_submitted++;
     s_frame_dirty = 1;
     g_native_faces++;
+}
+
+void nds_native_face(const u32 *w) {
+    nds_native_face_z(w, 0, 0);
 }
 
 u32 g_dbg_semi[8], g_dbg_semi_last[8];   /* debug: textured semi polygons this frame by blend mode (0-3), opaque-demoted (4), 15bpp (5), untextured semi (6) */
@@ -650,7 +694,7 @@ static void submit_polygon(const u32 *words, u32 cmd) {
         }
     }
 
-    if (s_nds_stats.poly_submitted + 1u >= NDS_MAX_POLYS || s_nds_stats.vtx_submitted + 6u >= NDS_MAX_VERTS) {
+    if (s_nds_stats.poly_submitted + 1u >= NDS_3D_MAX_POLYS || s_nds_stats.vtx_submitted + 6u >= NDS_3D_MAX_VERTS) {
         s_nds_stats.poly_dropped_limit++;
         return;
     }
@@ -1282,16 +1326,22 @@ void nds_gpu_end_frame(void) {
     }
 #endif
 #if NDS_PACE_IRQ
-    s_pace_ready = s_pace_vb;
-    s_pace_req = 1;
-    g_flush_deferred = 1;   /* the vblank IRQ writes SWAP_BUFFERS on the cadence */
+    {
+        int irq = enterCriticalSection();
+        s_pace_ready = s_pace_vb;
+        g_flush_deferred = 1;   /* set BEFORE s_pace_req so VBlank IRQ can never clear it prematurely */
+        s_gxq_on = 1;
+        ntex_after_flush();
+        s_pace_req = 1;
+        leaveCriticalSection(irq);
+    }
 #else
     { ST_BEGIN();
     glFlush(0);
     ST_END(3); }
-#endif
     s_gxq_on = 1;
     ntex_after_flush();
+#endif
     s_nds_stats.frame_count++;
     s_in_frame = 0;
 }
@@ -1342,6 +1392,11 @@ void nds_gpu_present(void) {
         return;
     }
     if (early) {
+        if (s_nds_stats.poly_submitted == 0u) {
+            /* Only a full-screen clear happened after early flush: do NOT flush an empty black frame */
+            s_frame_dirty = 0;
+            return;
+        }
         s_early_off = 120u;
     }
     nds_gpu_end_frame();
@@ -1897,9 +1952,16 @@ u32 __real_gpu_walk_ot(const u32 *ot);
 #ifndef NDS_SKIP_BEHIND
 #define NDS_SKIP_BEHIND 0   /* off: a skipped frame holds the last image for an extra frame (uneven motion), measured worse on screen */
 #endif
+#ifndef NDS_XA_SYNC_SKIP
+#define NDS_XA_SYNC_SKIP 1  /* during XA streaming (cutscenes/voice), skip at most 1-in-2 renders when behind 30 Hz so visuals stay locked to audio */
+#endif
+#ifndef NDS_FTB_BATCH
+#define NDS_FTB_BATCH 0     /* batch consecutive opaque native faces front-to-back at one painter depth to skip per-face 4x4 matrix loads */
+#endif
 u32 g_skipped_frames;
-#if NDS_SKIP_BEHIND
+#if NDS_SKIP_BEHIND || NDS_XA_SYNC_SKIP
 u32 nds_real_vblanks(void);
+int nds_spu_cd_streaming(void);
 static __attribute__((noinline)) u32 walk_skip(const u32 *ot, u32 size) {
     extern u8 g_arena[];
     uintptr_t off = (uintptr_t)ot - (uintptr_t)g_arena;
@@ -1925,14 +1987,62 @@ static __attribute__((noinline)) u32 walk_skip(const u32 *ot, u32 size) {
 static __attribute__((noinline)) int skip_this_walk(void) {
     static u32 s_prev_vb;
     static int s_skipped_prev;
+    static int s_xa_was;
     u32 vb = nds_real_vblanks();
     u32 dt = vb - s_prev_vb;
     int skip = 0;
     s_prev_vb = vb;
-    if (s_walks_this_flip == 1u && !s_skipped_prev && dt > (u32)NDS_SKIP_BEHIND && dt < 60u) skip = 1;
+#if NDS_XA_SYNC_SKIP
+    if (s_walks_this_flip == 1u) {
+        static s32 s_xa_debt;
+        if (nds_spu_cd_streaming()) {
+            if (!s_xa_was || dt >= 30u) {
+                s_xa_was = 1;
+                s_xa_debt = 0;
+            } else {
+                if (dt > 2u) {
+                    s_xa_debt += (s32)dt - 2;
+                    if (s_xa_debt > 4) s_xa_debt = 4;
+                } else if (s_xa_debt > 0) {
+                    s_xa_debt--;
+                }
+                if (s_xa_debt >= 2 && !s_skipped_prev) {
+                    skip = 1;
+                    s_xa_debt -= 2;
+                }
+            }
+        } else {
+            s_xa_was = 0;
+            s_xa_debt = 0;
+        }
+    }
+#endif
+#if NDS_SKIP_BEHIND
+    if (!skip && s_walks_this_flip == 1u && !s_skipped_prev && dt > (u32)NDS_SKIP_BEHIND && dt < 60u) skip = 1;
+#endif
     s_skipped_prev = skip;
     if (skip) { g_skipped_frames++; s_skip_pending = 1; }
     return skip;
+}
+#endif
+#if NDS_FTB_BATCH
+#define FTB_RUN_MAX 512u
+static const u32 *s_ftb_run[FTB_RUN_MAX];
+static __attribute__((noinline)) void flush_ftb_run(u32 n) {
+    s16 band_zp = next_poly_z();
+    u32 i = n;
+    while (i-- > 0u) {
+        nds_native_face_z(s_ftb_run[i], band_zp, 1);
+    }
+    /* Restore tpage state of the last face in forward OT order */
+    {
+        const u32 *last = s_ftb_run[n - 1u];
+        u32 w0 = last[0];
+        u32 kind = (w0 >> 15) & 3u;
+        u16 tp = (kind == 3u && ((w0 >> 18) & 1u)) ? (u16)(last[4] >> 16) : (u16)last[1];
+        s_tpage_word = tp;
+        s_env.e[0] = (0xE1u << 24) | ((u32)tp & 0x9FFu);
+    }
 }
 #endif
 ITCM_CODE u32 __wrap_gpu_walk_ot(const u32 *ot) {
@@ -1940,6 +2050,9 @@ ITCM_CODE u32 __wrap_gpu_walk_ot(const u32 *ot) {
     const u32 size = (u32)(g_arena_end - g_arena) & ~3u;
     uintptr_t off = (uintptr_t)ot - (uintptr_t)g_arena;
     u32 delivered = 0, steps = 0;
+#if NDS_FTB_BATCH
+    u32 run_n = 0;
+#endif
     s_nmtx_pending = 0; /* the walk consumes every packet built since the last one */
     s_walks_this_flip++;
     if ((uintptr_t)ot < (uintptr_t)g_arena || off >= size || (off & 3u) != 0u || s_tap != NULL) {
@@ -1947,7 +2060,7 @@ ITCM_CODE u32 __wrap_gpu_walk_ot(const u32 *ot) {
         nds_gpu_walk_done();
         return d;
     }
-#if NDS_SKIP_BEHIND
+#if NDS_SKIP_BEHIND || NDS_XA_SYNC_SKIP
     if (skip_this_walk()) return walk_skip(ot, size);
 #endif
     for (;;) {
@@ -1956,23 +2069,45 @@ ITCM_CODE u32 __wrap_gpu_walk_ot(const u32 *ot) {
         u32 next = tag & 0xFFFFFFu;
         if (len != 0u) {
             if (off + 4u + 4u * len > size) {
+#if NDS_FTB_BATCH
+                if (run_n) { flush_ftb_run(run_n); run_n = 0; }
+#endif
                 u32 d = __real_gpu_walk_ot(ot);
                 nds_gpu_walk_done();
                 return d;
             }
             const u32 *pw = (const u32 *)(g_arena + off) + 1;
             if ((len == 9u || len == 7u) && (pw[0] >> 28) == 0xFu) {
+#if NDS_FTB_BATCH
+                if (!((pw[0] >> 21) & 1u)) {
+                    s_ftb_run[run_n++] = pw;
+                    if (run_n >= FTB_RUN_MAX) { flush_ftb_run(run_n); run_n = 0; }
+                } else {
+                    if (run_n) { flush_ftb_run(run_n); run_n = 0; }
+                    nds_native_face(pw);
+                }
+#else
                 nds_native_face(pw);
+#endif
             } else {
+#if NDS_FTB_BATCH
+                if (run_n) { flush_ftb_run(run_n); run_n = 0; }
+#endif
                 (void)gpu_soft_gp0(pw, len);
             }
             delivered++;
         }
         if (next == 0xFFFFFFu) {
+#if NDS_FTB_BATCH
+            if (run_n) { flush_ftb_run(run_n); run_n = 0; }
+#endif
             nds_gpu_walk_done();
             return delivered;
         }
         if (next >= size || (next & 3u) != 0u || ++steps > (size >> 2)) {
+#if NDS_FTB_BATCH
+            if (run_n) { flush_ftb_run(run_n); run_n = 0; }
+#endif
             u32 d = __real_gpu_walk_ot(ot);
             nds_gpu_walk_done();
             return d;

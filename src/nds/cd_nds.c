@@ -19,7 +19,13 @@
 /* FatFs walks the cluster chain from the start of the file on every backward seek: on a ~480 MB image that was
  * hundreds of FAT sector reads (get_fat / move_window in the long route's 10-13 vblank frames, at each XA stream
  * start). The lookup cache (FatFs fast seek) maps any offset to its cluster directly. */
+#ifndef NDS_CD_IOBUF
+#define NDS_CD_IOBUF 8192u
+#endif
 static void cd_fast_seek(FILE *fp) {
+#if defined(__NDS__) && NDS_CD_IOBUF
+    (void)setvbuf(fp, NULL, _IOFBF, (size_t)NDS_CD_IOBUF);
+#endif
 #if NDS_CD_FASTSEEK
     (void)fatInitLookupCacheFile(fp, 8u * 1024u);
 #else

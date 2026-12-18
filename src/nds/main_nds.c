@@ -197,7 +197,10 @@ static void on_game_vblank(u32 vblank) {
  { extern u32 g_skipped_frames; static u32 sk0; if (g_skipped_frames != sk0 && !NDS_SD_DEBUG_ON) pl[pn][9] = (u16)(s_fps10 + (g_skipped_frames - sk0) * 598u / d); sk0 = g_skipped_frames; } pl[pn][10]=(u16)(g_acc_drop > 65535u ? 65535u : g_acc_drop); g_acc_drop=0; { static u32 xs0; pl[pn][11]=(u16)(g_xa_starves - xs0); xs0 = g_xa_starves; } g_acc_p4max=g_acc_p8max=g_acc_p4o=g_acc_p8o=0; }
                     pn++;
                 }
-                if ((!pdone && rv >= 20400u) || pn >= 400u) {
+                #ifndef MML1_PERF_DUMP_VB
+#define MML1_PERF_DUMP_VB 20400u
+#endif
+                if ((!pdone && rv >= (u32)MML1_PERF_DUMP_VB) || pn >= 400u) {
                     if (!pdone) { extern void nds_spu_klog_dump(const char *); extern void nds_ft_dump(const char *); nds_spu_klog_dump("fat:/mml1/kon.txt"); nds_ft_dump("fat:/mml1/ft.txt"); }
                     { extern void nds_tex_odump(const char *); nds_tex_odump("fat:/mml1/odump.txt"); }
                     FILE *pf = fopen("fat:/mml1/perf.txt", pdone ? "a" : "w");
