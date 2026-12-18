@@ -1003,11 +1003,345 @@ static PcXaSink s_xa_sink;
 u8 g_xa_want_file, g_xa_want_chan;
 u32 g_xa_want_read;
 extern u32 g_cd_reads;
+#ifndef NDS_XA_FAST
+#define NDS_XA_FAST 1   /* fused XA-ADPCM decode + CdMix + 37.8kHz halve + range-only DC_FlushRange */
+#endif
+#if NDS_XA_FAST
+static inline s32 xa_clamp16(s32 v) {
+    if (v < -32768) return -32768;
+    if (v > 32767) return 32767;
+    return v;
+}
+
+static void xa_flush_written(u32 w0, u32 count) {
+    if (count == 0u) return;
+    if (s_xa_mono) {
+        u32 len = 2u * XA_RING;
+        if (count >= len) { DC_FlushRange(s_xa, sizeof(s_xa)); return; }
+        u32 pos = w0 & (len - 1u);
+        u32 first = len - pos;
+        if (first >= count) {
+            DC_FlushRange(XA_M + pos, count * 2u);
+        } else {
+            DC_FlushRange(XA_M + pos, first * 2u);
+            DC_FlushRange(XA_M, (count - first) * 2u);
+        }
+    } else {
+        u32 len = XA_RING;
+        if (count >= len) { DC_FlushRange(s_xa, sizeof(s_xa)); return; }
+        u32 pos = w0 & (len - 1u);
+        u32 first = len - pos;
+        if (first >= count) {
+            DC_FlushRange(s_xa[0] + pos, count * 2u);
+            DC_FlushRange(s_xa[1] + pos, count * 2u);
+        } else {
+            DC_FlushRange(s_xa[0] + pos, first * 2u);
+            DC_FlushRange(s_xa[0], (count - first) * 2u);
+            DC_FlushRange(s_xa[1] + pos, first * 2u);
+            DC_FlushRange(s_xa[1], (count - first) * 2u);
+        }
+    }
+}
+
+static void xa_write_fast(const s16 *pcm, int channels, u32 frames, u32 rate, const CdlATV *vol) {
+    static const int k_mono_out_cap = 2048;
+    (void)k_mono_out_cap;
+    int halve = rate >= 30000u;
+    u32 out_rate = halve ? (rate >> 1) : rate;
+    s32 ll = vol->val0, lr = vol->val1, rr = vol->val2, rl = vol->val3;
+    int id_mix = (ll == 0x80 && lr == 0 && rr == 0x80 && rl == 0);
+    int ime;
+
+    if (pcm == NULL || frames == 0u || out_rate == 0u) return;
+    if (!halve) s_xa_half_odd = 0;
+    spu_init();
+
+    ime = enterCriticalSection();
+    if (s_xa_on && out_rate != s_xa_rate) {
+        s_xa_rate = out_rate;
+        soundSetFreq(VOICE_CHANNELS, (u16)out_rate);
+        soundSetFreq(VOICE_CHANNELS + 1, (u16)out_rate);
+    }
+    s_xa_rate = out_rate;
+
+    if (!s_xa_on) {
+        int mono = (channels == 1 && ll == lr && rl == rr) || (channels == 1 && id_mix);
+        if (!mono) {
+            /* check if all mixed stereo pairs are equal (e.g. mono-panned stereo stream) */
+            mono = 1;
+            for (u32 f = 0; f < frames && mono; f++) {
+                s32 l = pcm[channels == 2 ? f * 2u : f];
+                s32 r = channels == 2 ? pcm[f * 2u + 1u] : l;
+                s32 ml = id_mix ? l : xa_clamp16((l * ll + r * rl) >> 7);
+                s32 mr = id_mix ? r : xa_clamp16((r * rr + l * lr) >> 7);
+                if (ml != mr) mono = 0;
+            }
+        }
+        if (s_xa_w == 0u) {
+            s_xa_mono = (u8)mono;
+        } else if (s_xa_mono && !mono) {
+            s_xa_mono = 0;
+            s_xa_w = 0;
+        }
+    }
+
+    if (s_xa_on && (s32)(s_xa_w - s_xa_r) > (s32)(XA_LEN - 512u)) {
+        leaveCriticalSection(ime);
+        return;
+    }
+    if (s_xa_on && (s32)(s_xa_w - s_xa_r) < 0) s_xa_w = s_xa_r;
+
+    u32 w0 = s_xa_w;
+    u32 w = w0;
+    if (s_xa_mono) {
+        u32 mask = 2u * XA_RING - 1u;
+        s16 *dst = XA_M;
+        if (!halve) {
+            if (channels == 1 && id_mix) {
+                for (u32 f = 0; f < frames; f++) dst[w++ & mask] = pcm[f];
+            } else if (channels == 1) {
+                s32 sum_l = ll + rl, sum_r = rr + lr;
+                for (u32 f = 0; f < frames; f++) {
+                    s32 x = pcm[f];
+                    s32 ml = xa_clamp16((x * sum_l) >> 7);
+                    s32 mr = xa_clamp16((x * sum_r) >> 7);
+                    dst[w++ & mask] = (s16)((ml + mr) >> 1);
+                }
+            } else if (id_mix) {
+                for (u32 f = 0; f < frames; f++) {
+                    dst[w++ & mask] = (s16)(((s32)pcm[f * 2u] + (s32)pcm[f * 2u + 1u]) >> 1);
+                }
+            } else {
+                for (u32 f = 0; f < frames; f++) {
+                    s32 l = pcm[f * 2u], r = pcm[f * 2u + 1u];
+                    s32 ml = xa_clamp16((l * ll + r * rl) >> 7);
+                    s32 mr = xa_clamp16((r * rr + l * lr) >> 7);
+                    dst[w++ & mask] = (s16)((ml + mr) >> 1);
+                }
+            }
+        } else {
+            s32 hl = s_xa_half_l, hr = s_xa_half_r;
+            u8 odd = s_xa_half_odd;
+            if (channels == 1 && id_mix) {
+                for (u32 f = 0; f < frames; f++) {
+                    s32 x = pcm[f];
+                    if (!odd) { hl = x; odd = 1; continue; }
+                    dst[w++ & mask] = (s16)((hl + x) >> 1);
+                    odd = 0;
+                }
+                hr = hl;
+            } else {
+                for (u32 f = 0; f < frames; f++) {
+                    s32 l = pcm[channels == 2 ? f * 2u : f];
+                    s32 r = channels == 2 ? pcm[f * 2u + 1u] : l;
+                    s32 ml = id_mix ? l : xa_clamp16((l * ll + r * rl) >> 7);
+                    s32 mr = id_mix ? r : xa_clamp16((r * rr + l * lr) >> 7);
+                    if (!odd) { hl = ml; hr = mr; odd = 1; continue; }
+                    s32 al = (hl + ml) >> 1;
+                    s32 ar = (hr + mr) >> 1;
+                    dst[w++ & mask] = (s16)((al + ar) >> 1);
+                    odd = 0;
+                }
+            }
+            s_xa_half_l = hl; s_xa_half_r = hr; s_xa_half_odd = odd;
+        }
+    } else {
+        u32 mask = XA_RING - 1u;
+        s16 *dl = s_xa[0], *dr = s_xa[1];
+        if (!halve) {
+            if (channels == 2 && id_mix) {
+                for (u32 f = 0; f < frames; f++) {
+                    u32 k = w++ & mask;
+                    dl[k] = pcm[f * 2u];
+                    dr[k] = pcm[f * 2u + 1u];
+                }
+            } else {
+                for (u32 f = 0; f < frames; f++) {
+                    s32 l = pcm[channels == 2 ? f * 2u : f];
+                    s32 r = channels == 2 ? pcm[f * 2u + 1u] : l;
+                    u32 k = w++ & mask;
+                    dl[k] = (s16)(id_mix ? l : xa_clamp16((l * ll + r * rl) >> 7));
+                    dr[k] = (s16)(id_mix ? r : xa_clamp16((r * rr + l * lr) >> 7));
+                }
+            }
+        } else {
+            s32 hl = s_xa_half_l, hr = s_xa_half_r;
+            u8 odd = s_xa_half_odd;
+            if (channels == 2 && id_mix) {
+                for (u32 f = 0; f < frames; f++) {
+                    s32 l = pcm[f * 2u], r = pcm[f * 2u + 1u];
+                    if (!odd) { hl = l; hr = r; odd = 1; continue; }
+                    u32 k = w++ & mask;
+                    dl[k] = (s16)((hl + l) >> 1);
+                    dr[k] = (s16)((hr + r) >> 1);
+                    odd = 0;
+                }
+            } else {
+                for (u32 f = 0; f < frames; f++) {
+                    s32 l = pcm[channels == 2 ? f * 2u : f];
+                    s32 r = channels == 2 ? pcm[f * 2u + 1u] : l;
+                    s32 ml = id_mix ? l : xa_clamp16((l * ll + r * rl) >> 7);
+                    s32 mr = id_mix ? r : xa_clamp16((r * rr + l * lr) >> 7);
+                    if (!odd) { hl = ml; hr = mr; odd = 1; continue; }
+                    u32 k = w++ & mask;
+                    dl[k] = (s16)((hl + ml) >> 1);
+                    dr[k] = (s16)((hr + mr) >> 1);
+                    odd = 0;
+                }
+            }
+            s_xa_half_l = hl; s_xa_half_r = hr; s_xa_half_odd = odd;
+        }
+    }
+    u32 written = w - w0;
+    s_xa_w = w;
+    s_xa_frames += written;
+    s_xa_idle = 0;
+
+    if (!s_xa_on && s_xa_w >= (s_xa_mono ? 2u * XA_LEAD : XA_LEAD)) {
+        s32 l = s_xa_vol_l < 0 ? 0 : s_xa_vol_l, r = s_xa_vol_r < 0 ? 0 : s_xa_vol_r;
+        u32 lead = s_xa_mono ? 2u * XA_LEAD : XA_LEAD;
+        u32 len = XA_LEN;
+        u32 from = (s_xa_w - lead) & (len - 1u);
+        for (int side = 0; side < (s_xa_mono ? 1 : 2); side++) {
+            s16 *ring = s_xa_mono ? XA_M : s_xa[side];
+            xa_reverse(ring, 0, from);
+            xa_reverse(ring, from, len);
+            xa_reverse(ring, 0, len);
+        }
+        s_xa_w = lead;
+        s_xa_r = 0;
+        s_xa_rrem = 0;
+        DC_FlushRange(s_xa, sizeof(s_xa));
+        s_xa_on = 1;
+        leaveCriticalSection(ime);
+#if NDS_SND_ASYNC && NDS_XA_ASYNC
+        play_async_vp(VOICE_CHANNELS, s_xa_mono ? XA_M : s_xa[0], len * 2u, (u16)out_rate, (u8)xa_hw_vol(l), 0);
+        play_async_vp(VOICE_CHANNELS + 1, s_xa_mono ? XA_M : s_xa[1], len * 2u, (u16)out_rate, (u8)xa_hw_vol(r), 127);
+#else
+        soundPlaySampleChannel(VOICE_CHANNELS, s_xa_mono ? XA_M : s_xa[0], SoundFormat_16Bit, len * 2u, (u16)out_rate, xa_hw_vol(l), 0, true, 0);
+        soundPlaySampleChannel(VOICE_CHANNELS + 1, s_xa_mono ? XA_M : s_xa[1], SoundFormat_16Bit, len * 2u, (u16)out_rate, xa_hw_vol(r), 127, true, 0);
+#endif
+        return;
+    }
+    xa_flush_written(w0, written);
+    leaveCriticalSection(ime);
+}
+
+static const s8 k_xa_pos[4] = {0, 60, 115, 98};
+static const s8 k_xa_neg[4] = {0, 0, -52, -55};
+
+static void nds_xa_decode_fast(const PcCdXaSector *sector, PcXaSink *s) {
+    const u8 *raw = sector->raw;
+    const u8 *sub = raw + 16;
+    u8 coding = sub[3];
+    u32 ms = coding & 3u, rt = (coding >> 2) & 3u, bp = (coding >> 4) & 3u;
+    if (ms > 1u || rt > 1u || bp > 1u) {
+        s->reserved++;
+        return;
+    }
+    int stereo = (ms == 1u);
+    int channels = stereo ? 2 : 1;
+    u32 rate = rt ? 18900u : 37800u;
+    int bits8 = (bp == 1u);
+    PcXaStream *st = &s->stream;
+    if (!st->have_identity || st->file != sub[0] || st->channel != sub[1] || st->coding != coding) {
+        if (st->have_identity) s->resets++;
+        memset(st->hist, 0, sizeof(st->hist));
+        st->have_identity = 1;
+        st->file = sub[0];
+        st->channel = sub[1];
+        st->coding = coding;
+    }
+    s16 *out = s->pcm;
+    if (!bits8) {
+        for (int g = 0; g < PC_XA_GROUPS; g++) {
+            const u8 *src = raw + 24 + g * PC_XA_GROUP_BYTES;
+            s16 *gdst = out + g * 224;
+            for (int blk = 0; blk < 4; blk++) {
+                const u8 *col = src + 16 + blk;
+                for (int nib = 0; nib < 2; nib++) {
+                    u8 hdr = src[4 + blk * 2 + nib];
+                    int r = hdr & 0x0F;
+                    if (r > 12) r = 9;
+                    int flt = (hdr >> 4) & 3;
+                    s32 f0 = k_xa_pos[flt], f1 = k_xa_neg[flt];
+                    int ch = stereo ? nib : 0;
+                    s32 old = st->hist[ch][0], older = st->hist[ch][1];
+                    int rshift = 16 + r;
+                    int stride = stereo ? 2 : 1;
+                    s16 *dst = stereo ? (gdst + blk * 56 + nib) : (gdst + (blk * 2 + nib) * 28);
+                    const u8 *p = col;
+                    if (nib == 0) {
+                        for (int j = 0; j < 28; j++, p += 4) {
+                            s32 sample = ((s32)(*p << 28) >> rshift) + ((old * f0 + older * f1 + 32) >> 6);
+                            if (sample < -32768) sample = -32768;
+                            else if (sample > 32767) sample = 32767;
+                            *dst = (s16)sample;
+                            dst += stride;
+                            older = old; old = sample;
+                        }
+                    } else {
+                        for (int j = 0; j < 28; j++, p += 4) {
+                            s32 sample = ((s32)((*p & 0xF0u) << 24) >> rshift) + ((old * f0 + older * f1 + 32) >> 6);
+                            if (sample < -32768) sample = -32768;
+                            else if (sample > 32767) sample = 32767;
+                            *dst = (s16)sample;
+                            dst += stride;
+                            older = old; old = sample;
+                        }
+                    }
+                    st->hist[ch][0] = old;
+                    st->hist[ch][1] = older;
+                }
+            }
+        }
+    } else {
+        for (int g = 0; g < PC_XA_GROUPS; g++) {
+            const u8 *src = raw + 24 + g * PC_XA_GROUP_BYTES;
+            s16 *gdst = out + g * 112;
+            for (int blk = 0; blk < 4; blk++) {
+                u8 hdr = src[4 + blk];
+                int r = hdr & 0x0F;
+                if (r > 12) r = 9;
+                int flt = (hdr >> 4) & 3;
+                s32 f0 = k_xa_pos[flt], f1 = k_xa_neg[flt];
+                int ch = stereo ? (blk & 1) : 0;
+                s32 old = st->hist[ch][0], older = st->hist[ch][1];
+                int rshift = 16 + r;
+                int stride = stereo ? 2 : 1;
+                s16 *dst = stereo ? (gdst + (blk >> 1) * 56 + ch) : (gdst + blk * 28);
+                const u8 *p = src + 16 + blk;
+                for (int j = 0; j < 28; j++, p += 4) {
+                    s32 sample = ((s32)((u32)*p << 24) >> rshift) + ((old * f0 + older * f1 + 32) >> 6);
+                    if (sample < -32768) sample = -32768;
+                    else if (sample > 32767) sample = 32767;
+                    *dst = (s16)sample;
+                    dst += stride;
+                    older = old; old = sample;
+                }
+                st->hist[ch][0] = old;
+                st->hist[ch][1] = older;
+            }
+        }
+    }
+    u32 frames = (u32)(PC_XA_GROUPS * (bits8 ? 112 : 224)) / (u32)channels;
+    s->sectors++;
+    s->frames += frames;
+    CdlATV vol;
+    pc_cd_get_mix(&vol);
+    xa_write_fast(out, channels, frames, rate, &vol);
+}
+#endif
+
 static void nds_xa_sector(const PcCdXaSector *sector, void *user) {
     g_xa_want_file = sector->file;
     g_xa_want_chan = sector->channel;
     g_xa_want_read = g_cd_reads;
+#if NDS_XA_FAST
+    nds_xa_decode_fast(sector, (PcXaSink *)user);
+#else
     pc_xa_sink_sector(sector, user);
+#endif
 }
 static void sink_seq_tick(void *ctx) { (void)ctx; pc_snd_seq_tick(); }
 
