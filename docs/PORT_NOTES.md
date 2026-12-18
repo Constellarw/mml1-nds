@@ -557,3 +557,23 @@ Adaptive (release default): corridor 17.1 / 5 / 2.6% (p13), long 16.6 / 6 / 5.5%
 - Realistic remaining >1 fps work (multi-round, visual-risk):
   - (a) Write all GX commands into the RAM queue and drain it by DMA in GXFIFO mode (CPU code in ITCM / DTCM keeps running), so the CPU no longer pays the I/O store stalls.
   - (b) Submit native faces front to back with one depth and the camera matrix loaded once per key, which drops the per-face matrix. This needs reordering the walk and separate handling of translucent polygons.
+
+## Round 2026-12-18 00:03 BRT: Cutscene optimization (XA pipeline + Mesh_draw_textured)
+
+- Audited cutscene paths: only the PS1 LOGO uses MDEC/STR (skipped on DS boot); all in-game cutscenes are 100% in-engine 3D + XA audio.
+- Added reproducible opening-cutscene benchmark (/workspace/mml1-work/cutscene_intro.press: New Game without START skip at cd:12+90; plays the full ~2 min opening cutscene).
+- Profiled the heavy opening cutscene shot (prcs1, t=27-33s, 17.6 fps no-pacing / 14.9 fps adaptive, 625 polys, 798 emulated GTE verts, 229 NCLIPs/frame):
+  1. XA audio pipeline was ~18.5% of CPU (pc_xa_decode_sector 6.9%, xa_write 3.8%, pc_xa_mix 3.5%, dldi_data_end 2.6%, xa_out 1.7%). Root cause: xa_out chunked 37.8 kHz audio into 64-frame calls to xa_write (32 calls/sector), and each xa_write ran DC_FlushRange(s_xa, 32 KB) inside enterCriticalSection() (~1 MB flushed per sector), plus branchy asr() and temp buffers in pc_xa_decode_sector + separate pc_xa_mix.
+  2. Mesh_draw_textured was un-accelerated emulated PS1 GTE (~10-13% of CPU: nds_gte_rtpt_sf1 4.7%, pc_gte_divide 2.5%, Mesh_draw_textured 1.9%, submit_polygon 2.8%, etc.).
+- Changes (both default on, toggleable):
+  - NDS_XA_FAST (src/nds/spu_nds.c): fused XA-ADPCM decode (register hist, single-shift 4/8-bit expand, no raw28 temp) + inline CdMix (identity fast path) + single-pass 37.8 kHz halving directly into the ring + range-only DC_FlushRange once per sector.
+  - NDS_NATIVE_TEXTURED (src/nds/native/native_model_game.inc + src/nds/patches/game_800203A8.patch): native DS GX kind-3 packet path for Mesh_draw_textured with a generation-tagged 256-vertex eye-space cache. Drops NCLIP from 229 -> 0 and emulated GTE verts from 798 -> 39 in the opening cutscene.
+- A/B results (0 XA starves across all runs):
+  - Heavy opening cutscene shot (t=22-49s):
+    - No pacing: cs0 17.61 fps (3.38 vb/f) -> cs1 (+XA_FAST) 19.61 fps (3.05 vb/f) -> cs2 (+NATIVE_TEXTURED) 23.03 fps (2.59 vb/f, +5.42 fps / -23% CPU).
+    - Adaptive: cs0 15.39 fps (3.97 vb/f) -> cs1 17.34 fps (3.56 vb/f) -> cs2 18.89 fps (3.26 vb/f, +3.50 fps).
+  - Full opening cutscene (t=22-145s):
+    - No pacing: 24.96 -> 26.48 fps (+1.52 fps); Adaptive: 18.10 -> 19.67 fps (+1.57 fps, p99 5 -> 4 vb, >4vb 1.3% -> 1.0%).
+  - Forest (no pacing): h17 16.3 fps / 4.2% >4vb -> cs2 16.4 fps / 3.4% >4vb (improved).
+  - Long route (no pacing): h17 22.2 -> cs2 20.9 fps (known ~1.5 fps main-RAM code layout swing).
+- Release packaged from fresh build/rCS2 into /workspace/mml1-nds-builds/release/mml1_nds_release.zip (previous backed up as mml1_nds_release_2026-12-17_1434.zip). Boot-tested on forest save card (rCS2-F/s0120.png clean). Recorded 100 s opening cutscene clip /workspace/prints/mml1_cutscene_2026-12-18.mp4 (0 mid-cutscene black frames; only initial 6-frame fade-in; AAC stereo audio verified at -18.9 dB mean / -1.4 dB peak).
